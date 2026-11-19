@@ -18,10 +18,10 @@ description = "Xiaomi Mi Fitness account binding and owner-triggered personal he
 
 
 def register(ctx: ExtensionContext) -> ExtensionContribution:
-    """Run local migrations and inject binding, session, and sync services."""
+    """Run local migrations and inject binding, session, checkpoint, and sync services."""
     from spectres.extensions.mi_health.api import create_router
     from spectres.extensions.mi_health.config import load_config
-    from spectres.extensions.mi_health.service import MiHealthBindingService, MiHealthSessionService, MiHealthSyncService
+    from spectres.extensions.mi_health.service import MiHealthBindingService, MiHealthCheckpointService, MiHealthSessionService, MiHealthSyncService
     from spectres.extensions.mi_health.xiaomi import XiaomiClient
 
     migrate_schema(
@@ -35,9 +35,10 @@ def register(ctx: ExtensionContext) -> ExtensionContribution:
     cipher = CredentialCipher(config.credential_key)
     xiaomi = XiaomiClient(config)
     ingestion = HealthIngestionService(session_factory)
-    bindings = MiHealthBindingService(config=config, session_factory=session_factory, cipher=cipher, xiaomi=xiaomi, ingestion=ingestion)
+    checkpoints = MiHealthCheckpointService(session_factory, ingestion=ingestion)
+    bindings = MiHealthBindingService(config=config, session_factory=session_factory, cipher=cipher, xiaomi=xiaomi, checkpoints=checkpoints)
     sessions = MiHealthSessionService(bindings=bindings, xiaomi=xiaomi)
-    sync = MiHealthSyncService(bindings=bindings, sessions=sessions, xiaomi=xiaomi, ingestion=ingestion)
+    sync = MiHealthSyncService(bindings=bindings, sessions=sessions, xiaomi=xiaomi, checkpoints=checkpoints)
     contribution = ExtensionContribution(routers=[create_router(bindings=bindings, sessions=sessions, sync=sync)])
     logger.info("Mi Health Extension registered", extra={"event": "extension_registered", "extension": id, "routers": 1})
     return contribution

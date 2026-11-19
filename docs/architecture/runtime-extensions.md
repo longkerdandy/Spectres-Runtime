@@ -195,21 +195,23 @@ and trade-domain rejections use FastAPI's structured 422 `detail` list.
 
 ## 6. Mi Health Reference
 
-Mi Health stores one private binding per Runtime user in `mi_health_bindings` and
-short-lived owner-scoped QR attempts in `mi_health_qr_attempts`. Long-lived and
-service credentials are encrypted with the Extension's configured key; QR `lp`
-material is encrypted only for an active attempt and deleted at terminal state.
-Session rotation uses credential-revision checks so concurrent or stale responses
-cannot overwrite a newer binding.
+Mi Health stores one private binding per Runtime user in `mi_health_bindings`,
+short-lived owner-scoped QR attempts in `mi_health_qr_attempts`, and durable
+per-stream progress in `mi_health_sync_checkpoints`. Long-lived and service
+credentials are encrypted with the Extension's configured key; QR `lp` material is
+encrypted only for an active attempt and deleted at terminal state. Session
+rotation uses credential-revision checks so concurrent or stale responses cannot
+overwrite a newer binding.
 
 Canonical health rows use `provider="mi_fitness"` and live in Core
 `health_profiles`, `health_daily_summaries`, `health_sleep_sessions`,
-`health_body_measurements`, `health_workouts`, and `health_ingestion_states`.
-Profile is a current provider snapshot; the other metric tables retain correctable
-history. Daily streams merge only supplied fields, deterministic source keys make
-replays idempotent, and tombstones remain outside ordinary query results.
-Opaque page cursors stay in memory. A complete bounded window and its checkpoint
-commit atomically; initial backfill is bounded and incremental reads overlap.
+`health_body_measurements`, and `health_workouts`. Profile is a current provider
+snapshot; the other metric tables retain correctable history. Daily streams merge
+only supplied fields, deterministic source keys make replays idempotent, and
+tombstones remain outside ordinary query results. Opaque page cursors stay in
+memory. A complete bounded window commits through the Core health repository and
+updates the Extension-owned checkpoint atomically; initial backfill is bounded and
+incremental reads overlap.
 
 Routes under `/api/v1/extensions/mi-health`:
 
@@ -219,14 +221,15 @@ Routes under `/api/v1/extensions/mi-health`:
 | `POST /auth/qr-challenges` | Create and present a China-region QR challenge |
 | `POST /auth/qr-challenges/{id}/poll` | Poll once, complete login, and perform STS |
 | `DELETE /auth/qr-challenges/{id}` | Cancel the current owner's active attempt |
-| `DELETE /binding` | After confirmation, atomically delete the current owner's Mi Fitness health rows, binding, and attempts |
+| `DELETE /binding` | After confirmation, atomically delete the current owner's binding, attempts, and checkpoints while preserving Core health history |
 | `POST /session/renew` | Proactively renew and atomically rotate the session |
 | `POST /session/verify` | Signed Profile check with at most one renewal and retry |
 | `POST /sync` | Run owner-triggered bounded sync and return per-stream counts and safe state |
 
 All routes are self-scoped, including for administrators. Disabling preserves
-credentials and health history. Mi Health contributes no Toolkit, Workflow, or
-Schedule; health recommendations and unattended synchronization are not present.
+credentials, checkpoints, and health history. Mi Health contributes no Toolkit,
+Workflow, or Schedule; health recommendations and unattended synchronization are
+not present.
 
 ## 7. Guardrails
 

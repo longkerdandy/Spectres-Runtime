@@ -1,6 +1,6 @@
 # AGENTS.md — Spectres Runtime
 
-> Guidance for coding agents. Last updated: 2026-11-17.
+> Guidance for coding agents. Last updated: 2026-11-19.
 
 ## 1. Project Context
 
@@ -17,7 +17,7 @@ Spectres Runtime is the middle layer of a personal AI assistant: it hosts agents
 - Future Master/Slave orchestration uses Agno `Team` in `coordinate` mode. Do not add a custom orchestration dispatcher.
 - Prefer Agno primitives over custom equivalents. In particular, use the AgentOS scheduler, native `/schedules` API, and extension Workflows; do not add a custom scheduler, Action abstraction, dispatch registry, or parallel schedule API.
 - Conversation state is isolated by `session_id`; user-level data aggregates by `user_id`.
-- Mi Health synchronization uses per-owner event-loop locks and current-process run snapshots; exactly one Runtime process/event loop is supported, and durable checkpoints remain separate.
+- Mi Health synchronization uses per-owner event-loop locks and current-process run snapshots; exactly one Runtime process/event loop is supported, and durable Mi Health-owned checkpoints remain separate. Unbinding deletes only Extension-owned connection/checkpoint state and preserves Core health history.
 - Runtime never controls hardware directly. Device operations must go through the authenticated, encrypted Edge channel. Client UI rendering and model training are out of scope.
 - Keep APIs versioned and preserve existing public contracts unless a breaking change is explicitly requested.
 

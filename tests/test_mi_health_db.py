@@ -1,7 +1,6 @@
 """Real-PostgreSQL tests for Mi Health binding, rotation, and ownership."""
 
 import base64
-from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -16,11 +15,13 @@ from spectres.extensions.base import ExtensionContext
 from spectres.extensions.mi_health import extension
 from spectres.extensions.mi_health.config import MiHealthConfig
 from spectres.extensions.mi_health.credentials import CredentialCipher
-from spectres.extensions.mi_health.models import MiHealthBinding, MiHealthQrAttempt, MiHealthSyncRun
+from spectres.extensions.mi_health.models import MiHealthBinding, MiHealthQrAttempt, MiHealthSyncCheckpoint
 from spectres.extensions.mi_health.service import (
     BindingExistsError,
     ChallengeNotFoundError,
+    CheckpointConflictError,
     MiHealthBindingService,
+    MiHealthCheckpointService,
     MiHealthSessionService,
     MiHealthSyncService,
     SyncInProgressError,
@@ -89,7 +90,8 @@ def services() -> tuple[MiHealthBindingService, MiHealthSessionService, XiaomiCl
     xiaomi.renew = AsyncMock(side_effect=lambda session: _login("two"))
     xiaomi.verify_profile = AsyncMock(return_value=None)
     ingestion = HealthIngestionService(session_factory)
-    bindings = MiHealthBindingService(config=_config(), session_factory=session_factory, cipher=CredentialCipher(_KEY), xiaomi=xiaomi, ingestion=ingestion)
+    checkpoints = MiHealthCheckpointService(session_factory, ingestion=ingestion)
+    bindings = MiHealthBindingService(config=_config(), session_factory=session_factory, cipher=CredentialCipher(_KEY), xiaomi=xiaomi, checkpoints=checkpoints)
     sessions = MiHealthSessionService(bindings=bindings, xiaomi=xiaomi)
     return bindings, sessions, xiaomi, session_factory
 
@@ -106,22 +108,6 @@ def _binding(session_factory: sessionmaker[Session], user_id: str) -> MiHealthBi
         assert binding is not None
         session.expunge(binding)
         return binding
-
-
-def _add_legacy_run(session_factory: sessionmaker[Session], user_id: str, run_id: str) -> None:
-    now = datetime.now(UTC)
-    with session_factory() as session, session.begin():
-        session.add(
-            MiHealthSyncRun(
-                id=run_id,
-                user_id=user_id,
-                trigger_type="manual",
-                status="succeeded",
-                streams=[],
-                created_at=now,
-                updated_at=now,
-            )
-        )
 
 
 async def test_qr_binding_encrypts_credentials_and_deletes_attempt(services: tuple[Any, ...]) -> None:
@@ -194,46 +180,87 @@ async def test_unbind_deletes_only_the_current_owner(services: tuple[Any, ...]) 
         assert session.scalar(select(func.count()).select_from(MiHealthQrAttempt)) == 0
 
 
-async def test_unbind_deletes_only_current_owner_mi_fitness_health_data(services: tuple[Any, ...]) -> None:
-    """Provider and legacy-run cleanup preserve other providers and owners."""
+async def test_unbind_deletes_only_current_owner_connection_state_and_preserves_health(services: tuple[Any, ...]) -> None:
+    """Unbinding removes Alice's checkpoints while retaining every owner's health history."""
     bindings, _, _, session_factory = services
     ingestion = HealthIngestionService(session_factory)
+    checkpoints = MiHealthCheckpointService(session_factory, ingestion=ingestion)
     await _bind(bindings, "alice")
     await _bind(bindings, "bob")
     for user_id, provider in (("alice", "mi_fitness"), ("alice", "other"), ("bob", "mi_fitness")):
         ingestion.upsert(user_id, provider, ProfileSnapshot(height_cm=Decimal("170")))
-    _add_legacy_run(session_factory, "alice", "legacy-alice")
-    _add_legacy_run(session_factory, "bob", "legacy-bob")
+    for user_id in ("alice", "bob"):
+        revision = checkpoints.mark_started(user_id, "profile")
+        checkpoints.complete_window(user_id, "profile", expected_revision=revision, window_end=100, backfill_completed=True, records=[])
 
     bindings.unbind("alice")
 
     with session_factory() as session:
-        assert session.get(HealthProfile, ("alice", "mi_fitness")) is None
+        assert session.get(HealthProfile, ("alice", "mi_fitness")) is not None
         assert session.get(HealthProfile, ("alice", "other")) is not None
         assert session.get(HealthProfile, ("bob", "mi_fitness")) is not None
-        assert session.get(MiHealthSyncRun, "legacy-alice") is None
-        assert session.get(MiHealthSyncRun, "legacy-bob") is not None
+        assert session.get(MiHealthSyncCheckpoint, ("alice", "profile")) is None
+        assert session.get(MiHealthSyncCheckpoint, ("bob", "profile")) is not None
 
 
-async def test_unbind_rolls_back_health_and_binding_on_composite_failure(services: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
-    """A failure after provider deletion rolls back the entire explicit unbind."""
+async def test_unbind_rolls_back_checkpoint_and_binding_on_composite_failure(services: tuple[Any, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failure after checkpoint deletion rolls back the entire explicit unbind."""
     bindings, _, _, session_factory = services
     ingestion = HealthIngestionService(session_factory)
+    checkpoints = MiHealthCheckpointService(session_factory, ingestion=ingestion)
     await _bind(bindings, "alice")
     ingestion.upsert("alice", "mi_fitness", ProfileSnapshot(height_cm=Decimal("170")))
-    original = bindings._ingestion.delete_provider_data
+    checkpoints.mark_started("alice", "profile")
+    original = bindings._checkpoints.delete_owner
 
-    def fail_after_cleanup(user_id: str, provider: str, *, session: Session) -> None:
-        original(user_id, provider, session=session)
+    def fail_after_cleanup(user_id: str, *, session: Session) -> None:
+        original(user_id, session=session)
         raise RuntimeError("synthetic composite failure")
 
-    monkeypatch.setattr(bindings._ingestion, "delete_provider_data", fail_after_cleanup)
+    monkeypatch.setattr(bindings._checkpoints, "delete_owner", fail_after_cleanup)
     with pytest.raises(RuntimeError, match="synthetic composite failure"):
         bindings.unbind("alice")
 
     assert bindings.status("alice").status == "authenticated"
     with session_factory() as session:
         assert session.get(HealthProfile, ("alice", "mi_fitness")) is not None
+        assert session.get(MiHealthSyncCheckpoint, ("alice", "profile")) is not None
+
+
+def test_checkpoint_commit_conflict_and_safe_failure(services: tuple[Any, ...]) -> None:
+    """A checkpoint advances atomically once and stale writers cannot commit health data."""
+    _, _, _, session_factory = services
+    ingestion = HealthIngestionService(session_factory)
+    checkpoints = MiHealthCheckpointService(session_factory, ingestion=ingestion)
+    revision = checkpoints.mark_started("alice", "profile")
+    checkpoints.complete_window(
+        "alice",
+        "profile",
+        expected_revision=revision,
+        window_end=100,
+        backfill_completed=True,
+        records=[ProfileSnapshot(height_cm=Decimal("170"))],
+    )
+    with pytest.raises(CheckpointConflictError):
+        checkpoints.complete_window(
+            "alice",
+            "profile",
+            expected_revision=revision,
+            window_end=200,
+            backfill_completed=True,
+            records=[ProfileSnapshot(height_cm=Decimal("180"))],
+        )
+    checkpoints.mark_failed("alice", "profile", error_code="provider_unavailable")
+
+    state = checkpoints.checkpoints("alice")[0]
+    assert state.last_successful_window_end == 100
+    assert state.last_error_code == "provider_unavailable"
+    assert state.consecutive_failures == 1
+    assert checkpoints.checkpoints("bob") == []
+    with session_factory() as session:
+        profile = session.get(HealthProfile, ("alice", "mi_fitness"))
+        assert profile is not None and profile.height_cm == Decimal("170")
+        assert session.scalar(select(func.count()).select_from(HealthProfile)) == 1
 
 
 async def test_renewal_rotates_atomically_and_failure_preserves_old_session(services: tuple[Any, ...]) -> None:
@@ -352,11 +379,12 @@ async def test_active_sync_blocks_unbind_and_inactive_unbind_clears_volatile_sta
     """Unbind shares the execution lock and clears snapshots only after deletion."""
     bindings, sessions, xiaomi, session_factory = services
     await _bind(bindings, "alice")
+    checkpoints = MiHealthCheckpointService(session_factory, ingestion=HealthIngestionService(session_factory))
     sync = MiHealthSyncService(
         bindings=bindings,
         sessions=sessions,
         xiaomi=xiaomi,
-        ingestion=HealthIngestionService(session_factory),
+        checkpoints=checkpoints,
     )
     run = await sync.start("alice")
 
@@ -368,13 +396,13 @@ async def test_active_sync_blocks_unbind_and_inactive_unbind_clears_volatile_sta
     monkeypatch.setattr(sync, "sync", AsyncMock(return_value=[]))
     await sync.execute("alice", run.id)
     assert sync.status("alice").last_run is not None
-    _add_legacy_run(session_factory, "alice", "legacy-active-unbind")
+    checkpoints.mark_started("alice", "profile")
     await sync.unbind("alice")
 
     final = sync.status("alice")
     assert final.active_run is None and final.last_run is None
     with session_factory() as session:
-        assert session.scalar(select(func.count()).select_from(MiHealthSyncRun)) == 0
+        assert session.scalar(select(func.count()).select_from(MiHealthSyncCheckpoint)) == 0
         assert session.get(MiHealthBinding, "alice") is None
 
 
@@ -393,12 +421,12 @@ async def test_manual_run_executes_sync_and_restores_current_process_status(
     xiaomi.read_workouts = AsyncMock(return_value={"sport_records": [], "has_more": False, "next_key": None})
     monkeypatch.setattr(sync_module, "_BACKFILL_SECONDS", 40)
     monkeypatch.setattr(sync_module, "_WINDOW_SECONDS", 40)
-    ingestion = HealthIngestionService(session_factory)
+    checkpoints = MiHealthCheckpointService(session_factory, ingestion=HealthIngestionService(session_factory))
     sync = MiHealthSyncService(
         bindings=bindings,
         sessions=sessions,
         xiaomi=xiaomi,
-        ingestion=ingestion,
+        checkpoints=checkpoints,
         clock=lambda: 200,
     )
 
@@ -419,12 +447,12 @@ async def test_manual_run_executes_sync_and_restores_current_process_status(
     assert all(item.status == "succeeded" for item in final.streams)
     assert all(item.backfill_completed for item in final.streams)
     assert "service-one" not in repr(final)
-    restarted = MiHealthSyncService(bindings=bindings, sessions=sessions, xiaomi=xiaomi, ingestion=ingestion)
+    restarted = MiHealthSyncService(bindings=bindings, sessions=sessions, xiaomi=xiaomi, checkpoints=checkpoints)
     restarted_status = restarted.status("alice")
     assert restarted_status.active_run is None and restarted_status.last_run is None
     assert all(item.status == "succeeded" for item in restarted_status.streams)
     with session_factory() as session:
-        assert session.scalar(select(func.count()).select_from(MiHealthSyncRun)) == 0
+        assert session.scalar(select(func.count()).select_from(MiHealthSyncCheckpoint)) == 8
 
 
 async def test_http_background_run_stores_safe_terminal_failure_in_memory(
@@ -440,7 +468,8 @@ async def test_http_background_run_stores_safe_terminal_failure_in_memory(
     bindings, sessions, xiaomi, session_factory = services
     await _bind(bindings, "alice")
     ingestion = HealthIngestionService(session_factory)
-    sync = MiHealthSyncService(bindings=bindings, sessions=sessions, xiaomi=xiaomi, ingestion=ingestion)
+    checkpoints = MiHealthCheckpointService(session_factory, ingestion=ingestion)
+    sync = MiHealthSyncService(bindings=bindings, sessions=sessions, xiaomi=xiaomi, checkpoints=checkpoints)
     monkeypatch.setattr(sync, "sync", AsyncMock(side_effect=ProviderUnavailableError("private-http-sentinel")))
     app = FastAPI()
 

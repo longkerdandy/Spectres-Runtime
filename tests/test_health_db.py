@@ -1,4 +1,4 @@
-"""Real-PostgreSQL tests for Core health persistence, isolation, and checkpoints."""
+"""Real-PostgreSQL tests for Core health persistence and isolation."""
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from spectres.db.postgres import get_postgres_db
 from spectres.health.contracts import BodyMeasurement, DailySummary, ProfileSnapshot, SleepSession, Workout
-from spectres.health.ingestion import CheckpointConflictError, HealthIngestionService
-from spectres.health.models import HealthBase, HealthIngestionState, HealthProfile, HealthSleepSession, HealthWorkout
+from spectres.health.ingestion import HealthIngestionService
+from spectres.health.models import HealthBase, HealthSleepSession, HealthWorkout
 from spectres.health.queries import HealthQueryService
 
 pytestmark = [pytest.mark.integration, pytest.mark.db]
@@ -65,13 +65,13 @@ def _workout(source_id: str = "v1:workout:sid:sport:1", *, deleted: bool = False
     )
 
 
-def test_migration_creates_exactly_six_channel_independent_health_tables(services: tuple[object, ...]) -> None:
-    """The Core schema has six health tables, expected indexes, and no channel FK."""
+def test_migration_creates_exactly_five_channel_independent_health_tables(services: tuple[object, ...]) -> None:
+    """The Core schema has five health tables, expected indexes, and no channel FK."""
     inspector = inspect(get_postgres_db().db_engine)
     health_tables = {name for name in inspector.get_table_names() if name.startswith("health_")}
 
     assert health_tables == set(HealthBase.metadata.tables)
-    assert len(health_tables) == 6
+    assert len(health_tables) == 5
     for table in health_tables:
         assert inspector.get_foreign_keys(table) == []
     assert {index["name"] for index in inspector.get_indexes("health_sleep_sessions")} >= {"ix_health_sleep_sessions_user_started"}
@@ -150,70 +150,6 @@ def test_body_numeric_roundtrip_and_latest_queries_do_not_merge_providers(servic
     assert mi.body_fat_rate == Decimal("20.50")
     assert [row.provider for row in queries.latest_body_measurements("alice", measured_only=True)] == ["mi_fitness"]
     assert len(queries.body_measurements("bob")) == 1
-
-
-def test_checkpoint_commit_conflict_and_safe_failure(services: tuple[HealthIngestionService, HealthQueryService, sessionmaker[Session]]) -> None:
-    """A checkpoint advances atomically once and stale writers cannot commit data."""
-    ingestion, queries, session_factory = services
-    revision = ingestion.mark_started("alice", "mi_fitness", "sleep_sessions")
-    ingestion.complete_window(
-        "alice",
-        "mi_fitness",
-        "sleep_sessions",
-        expected_revision=revision,
-        window_end=100,
-        backfill_completed=True,
-        records=[_sleep()],
-    )
-    with pytest.raises(CheckpointConflictError):
-        ingestion.complete_window(
-            "alice",
-            "mi_fitness",
-            "sleep_sessions",
-            expected_revision=revision,
-            window_end=200,
-            backfill_completed=True,
-            records=[_sleep("v1:sleep:sid:sleep:2")],
-        )
-    ingestion.mark_failed("alice", "mi_fitness", "sleep_sessions", error_code="provider_unavailable")
-
-    state = queries.ingestion_states("alice", provider="mi_fitness")[0]
-    assert state.last_successful_window_end == 100
-    assert state.last_error_code == "provider_unavailable"
-    assert state.consecutive_failures == 1
-    assert queries.ingestion_states("bob") == []
-    with session_factory() as session:
-        assert session.scalar(select(func.count()).select_from(HealthSleepSession)) == 1
-
-
-def test_provider_cleanup_preserves_other_owners_and_providers(services: tuple[HealthIngestionService, HealthQueryService, sessionmaker[Session]]) -> None:
-    """Provider-scoped cleanup removes all five data sets and only matching state."""
-    ingestion, queries, session_factory = services
-    for user_id, provider in (("alice", "mi_fitness"), ("alice", "other"), ("bob", "mi_fitness")):
-        ingestion.upsert_many(
-            user_id,
-            provider,
-            [
-                ProfileSnapshot(height_cm=Decimal("170")),
-                DailySummary(day=date(2026, 11, 15), steps=100),
-                _sleep(),
-                _body(),
-                _workout(),
-            ],
-        )
-        revision = ingestion.mark_started(user_id, provider, "profile")
-        ingestion.complete_window(user_id, provider, "profile", expected_revision=revision, window_end=100, backfill_completed=True, records=[])
-
-    ingestion.delete_provider_data("alice", "mi_fitness")
-
-    assert queries.profiles("alice", provider="mi_fitness") == []
-    assert queries.daily_summaries("alice", provider="mi_fitness") == []
-    assert queries.ingestion_states("alice", provider="mi_fitness") == []
-    assert len(queries.profiles("alice", provider="other")) == 1
-    assert len(queries.profiles("bob", provider="mi_fitness")) == 1
-    with session_factory() as session:
-        assert session.scalar(select(func.count()).select_from(HealthProfile)) == 2
-        assert session.scalar(select(func.count()).select_from(HealthIngestionState)) == 2
 
 
 def test_database_rejects_negative_workout_measurements(services: tuple[HealthIngestionService, HealthQueryService, sessionmaker[Session]]) -> None:

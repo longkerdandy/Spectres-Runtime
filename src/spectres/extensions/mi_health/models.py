@@ -1,10 +1,8 @@
-"""Private Mi Health account, QR-attempt, and legacy synchronization-run tables."""
+"""Private Mi Health account, QR-attempt, and synchronization-checkpoint tables."""
 
 from datetime import datetime
-from typing import Any
 
-from sqlalchemy import DateTime, Index, Integer, String, Text, func, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Index, Integer, String, Text, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -50,29 +48,22 @@ class MiHealthQrAttempt(MiHealthBase):
     __table_args__ = (Index("ix_mi_health_qr_attempts_user_id", "user_id"),)
 
 
-class MiHealthSyncRun(MiHealthBase):
-    """Legacy run history retained only for upgrade compatibility and unbind cleanup."""
+class MiHealthSyncCheckpoint(MiHealthBase):
+    """Durable synchronization progress and current health for one owner and stream."""
 
-    __tablename__ = "mi_health_sync_runs"
+    __tablename__ = "mi_health_sync_checkpoints"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    user_id: Mapped[str] = mapped_column(String(128), nullable=False)
-    trigger_type: Mapped[str] = mapped_column(String(16))
-    status: Mapped[str] = mapped_column(String(32))
-    streams: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
-    error_code: Mapped[str | None] = mapped_column(String(64))
-    schedule_run_id: Mapped[str | None] = mapped_column(String(128))
+    user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    stream: Mapped[str] = mapped_column(String(64), primary_key=True)
+    backfill_completed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    last_successful_window_end: Mapped[int | None] = mapped_column(BigInteger)
+    last_run_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_succeeded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_error_code: Mapped[str | None] = mapped_column(String(64))
+    revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
-    __table_args__ = (
-        Index("ix_mi_health_sync_runs_user_created", "user_id", "created_at"),
-        Index(
-            "uq_mi_health_sync_runs_active_user",
-            "user_id",
-            unique=True,
-            postgresql_where=text("status IN ('queued', 'running')"),
-        ),
-    )
+    __table_args__ = (CheckConstraint("consecutive_failures >= 0 AND revision >= 0", name="ck_mi_health_sync_checkpoints_nonnegative"),)

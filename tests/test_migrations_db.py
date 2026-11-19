@@ -72,12 +72,14 @@ def test_empty_schema_reaches_independent_heads_repeatedly_with_matching_models(
     inspector = inspect(isolated_engine)
     tables = set(inspector.get_table_names())
     assert {name for name in tables if name.startswith("health_")} == set(HealthBase.metadata.tables)
-    assert len([name for name in tables if name.startswith("health_")]) == 6
+    assert len([name for name in tables if name.startswith("health_")]) == 5
     assert {"runtime_schema_version", "etf_grid_schema_version", "mi_health_schema_version"} <= tables
+    assert "health_ingestion_states" not in tables
+    assert "mi_health_sync_runs" not in tables
     with Session(isolated_engine) as session:
-        assert session.scalar(text("SELECT version_num FROM runtime_schema_version")) == "0002_personal_health"
+        assert session.scalar(text("SELECT version_num FROM runtime_schema_version")) == "0003_core_checkpoint_cleanup"
         assert session.scalar(text("SELECT version_num FROM etf_grid_schema_version")) == "0001_etf_grid_baseline"
-        assert session.scalar(text("SELECT version_num FROM mi_health_schema_version")) == "0002_mi_health_sync_runs"
+        assert session.scalar(text("SELECT version_num FROM mi_health_schema_version")) == "0003_mi_health_sync_checkpoints"
     _assert_model_shape(isolated_engine, ExtensionStateBase.metadata)
     _assert_model_shape(isolated_engine, HealthBase.metadata)
     _assert_model_shape(isolated_engine, EtfGridBase.metadata)
@@ -169,3 +171,25 @@ def test_failed_revision_rolls_back_schema_and_version(isolated_engine: Engine, 
     inspector = inspect(isolated_engine)
     assert not inspector.has_table("synthetic_partial")
     assert not inspector.has_table("failure_schema_version")
+
+
+def test_legacy_operational_tables_are_removed_without_deleting_health(isolated_engine: Engine) -> None:
+    """Checkpoint reset and legacy-run removal preserve authoritative health rows."""
+    HealthBase.metadata.create_all(isolated_engine)
+    with isolated_engine.begin() as connection:
+        connection.execute(text("CREATE TABLE health_ingestion_states (user_id varchar(128), provider varchar(32), stream varchar(64), PRIMARY KEY (user_id, provider, stream))"))
+        connection.execute(text("CREATE TABLE mi_health_sync_runs (id varchar(36) PRIMARY KEY, user_id varchar(128) NOT NULL)"))
+        connection.execute(text("INSERT INTO health_ingestion_states (user_id, provider, stream) VALUES ('alice', 'mi_fitness', 'profile')"))
+        connection.execute(text("INSERT INTO mi_health_sync_runs (id, user_id) VALUES ('legacy-run', 'alice')"))
+        connection.execute(text("INSERT INTO health_profiles (user_id, provider, provider_metadata, synced_at) VALUES ('alice', 'mi_fitness', '{}', now())"))
+
+    migrate_core_schema(isolated_engine)
+    _mi(isolated_engine)
+
+    inspector = inspect(isolated_engine)
+    assert not inspector.has_table("health_ingestion_states")
+    assert not inspector.has_table("mi_health_sync_runs")
+    assert inspector.has_table("mi_health_sync_checkpoints")
+    with Session(isolated_engine) as session:
+        assert session.scalar(text("SELECT count(*) FROM health_profiles WHERE user_id = 'alice' AND provider = 'mi_fitness'")) == 1
+        assert session.scalar(text("SELECT count(*) FROM mi_health_sync_checkpoints")) == 0

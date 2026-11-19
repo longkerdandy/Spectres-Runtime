@@ -6,7 +6,7 @@ from typing import TypeVar
 from sqlalchemy import Select, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from spectres.health.models import HealthBodyMeasurement, HealthDailySummary, HealthIngestionState, HealthProfile, HealthSleepSession, HealthWorkout
+from spectres.health.models import HealthBodyMeasurement, HealthDailySummary, HealthProfile, HealthSleepSession, HealthWorkout
 
 HistoryModel = TypeVar("HistoryModel", HealthSleepSession, HealthBodyMeasurement, HealthWorkout)
 RowModel = TypeVar("RowModel")
@@ -16,7 +16,7 @@ class HealthQueryService:
     """Read health data only for a verified Runtime owner."""
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
-        """Inject the shared Runtime database session factory."""
+        """Inject the Runtime composition root's shared database session factory."""
         self._session_factory = session_factory
 
     def profiles(self, user_id: str, *, provider: str | None = None) -> list[HealthProfile]:
@@ -72,18 +72,11 @@ class HealthQueryService:
         return self._history(statement.order_by(HealthBodyMeasurement.measured_at.desc()), limit)
 
     def workouts(self, user_id: str, *, provider: str | None = None, limit: int = 100) -> list[HealthWorkout]:
-        """Return recent non-deleted workout summaries for the verified owner."""
+        """Return recent non-deleted workout history for the verified owner."""
         statement = select(HealthWorkout).where(HealthWorkout.user_id == user_id, HealthWorkout.is_deleted.is_(False))
         if provider is not None:
             statement = statement.where(HealthWorkout.provider == provider)
         return self._history(statement.order_by(HealthWorkout.started_at.desc()), limit)
-
-    def ingestion_states(self, user_id: str, *, provider: str | None = None) -> list[HealthIngestionState]:
-        """Return safe synchronization state for the verified owner."""
-        statement = select(HealthIngestionState).where(HealthIngestionState.user_id == user_id)
-        if provider is not None:
-            statement = statement.where(HealthIngestionState.provider == provider)
-        return self._all(statement.order_by(HealthIngestionState.provider, HealthIngestionState.stream))
 
     def _history(self, statement: Select[tuple[HistoryModel]], limit: int) -> list[HistoryModel]:
         if not 1 <= limit <= 1000:

@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, DateTime, Index, Integer, Numeric, SmallInteger, String, Text, func
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Index, Integer, Numeric, SmallInteger, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -200,25 +200,3 @@ class HealthWorkout(HealthBase):
             name="ck_health_workouts_nonnegative",
         ),
     )
-
-
-class HealthIngestionState(HealthBase):
-    """Latest safe checkpoint for one owner, provider, and stream."""
-
-    __tablename__ = "health_ingestion_states"
-
-    user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    provider: Mapped[str] = mapped_column(String(32), primary_key=True)
-    stream: Mapped[str] = mapped_column(String(64), primary_key=True)
-    backfill_completed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
-    last_successful_window_end: Mapped[int | None] = mapped_column(BigInteger)
-    last_run_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    last_succeeded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    last_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    last_error_code: Mapped[str | None] = mapped_column(String(64))
-    revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (CheckConstraint("consecutive_failures >= 0 AND revision >= 0", name="ck_health_ingestion_states_nonnegative"),)

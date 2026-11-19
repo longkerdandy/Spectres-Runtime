@@ -2,7 +2,9 @@
 
 - **Status**: Proposed
 - **Date**: 2026-11-18
+- **Updated**: 2026-11-19
 - **Deciders**: Project owner + architecture discussion
+- **Amends**: ADR 0013 for Core health ownership, Mi Health synchronization state, and unbinding retention
 
 ## Context
 
@@ -278,12 +280,34 @@ direction:
 - Preserve the existing Mi Fitness adapter boundary: the Extension maps provider
   data and calls Core contracts; Core health/profile services do not import
   Extension code.
+- Keep Mi Health synchronization checkpoints in the Extension-owned
+  `mi_health_sync_checkpoints` table, keyed by `(user_id, stream)`. Core owns only
+  authoritative health data, not channel synchronization progress, failure
+  timestamps, or backfill state. The Extension commits each complete provider
+  window through the Core health repository and updates its own checkpoint in the
+  same database transaction.
+- Treat account unbinding as disconnection, not health-data deletion. Unbinding
+  deletes the owner's encrypted binding, QR attempts, synchronization checkpoints,
+  and volatile run snapshots while preserving every Core-owned health row.
+  Deleting health history requires a separate, explicit owner operation and its
+  own confirmation contract.
+- Keep active and latest run snapshots in the current Runtime process. Do not
+  retain the obsolete `mi_health_sync_runs` table or merge execution history into
+  per-stream checkpoints; runs and checkpoints have different cardinality and
+  lifecycle semantics.
 
-Before changing the existing schema, an implementation milestone must define a
-reviewed data-migration procedure for current provider-separated rows, including
-conflict handling when two providers already supplied different values. This ADR
-does not authorize destructive deletion of existing provider contributions during
-that migration.
+Before changing the existing provider-separated health schema, an implementation
+milestone must define a reviewed data-migration procedure for current
+provider-separated rows, including conflict handling when two providers already
+supplied different values. This ADR does not authorize destructive deletion of
+existing provider contributions during that migration.
+
+The checkpoint ownership transfer removes Core `health_ingestion_states` and
+creates `mi_health_sync_checkpoints`. Because Core migrations run before Extension
+migrations, existing checkpoint progress is reset rather than copied across the
+two independent migration namespaces. This does not delete health data. The next
+explicit synchronization performs a fresh bounded backfill, and stable external
+record identities keep the replay idempotent.
 
 ### 9. Keep ownership, privacy, and Agent usage explicit
 
@@ -345,6 +369,22 @@ decisions here.
   provides an easy persistence path but recreates an unbounded catch-all beside
   the typed model. Rejected. New authoritative data types require explicit
   schemas and services.
+- **Delete the unbound Provider's health contribution during account unbinding**:
+  couples connection lifecycle to destructive data retention and cannot safely
+  remove one Provider's values from future merged current/daily rows without
+  retaining rebuildable contributions. Rejected; unbinding preserves Core health
+  history and health deletion remains a separate explicit operation.
+- **Keep Mi Health checkpoints in Core for possible future Provider reuse**:
+  leaves channel-specific backfill, failure, and status state in the Core health
+  schema despite Mi Health being its only consumer. Rejected for the current
+  model. Extension-owned checkpoints preserve the same atomic window commits and
+  can inform a future shared abstraction when another Provider demonstrates the
+  need.
+- **Merge durable run history into synchronization checkpoints**: combines
+  multiple executions with one current row per owner/stream and reintroduces
+  restart reconstruction and durable-run orchestration that the product does not
+  require. Rejected; obsolete run history is removed and current-process run
+  snapshots remain volatile.
 
 ## Consequences
 
@@ -368,6 +408,14 @@ decisions here.
   reviewed migration and explicit handling of already conflicting values.
 - Latest body measurements are queries over history rather than a second editable
   current-weight store.
+- Mi Health owns its synchronization checkpoints and can clear them on unbinding
+  without asking Core to delete Provider contributions. Core health history
+  survives unbinding and remains available to its owner.
+- The checkpoint ownership migration resets synchronization progress, so the next
+  explicit sync performs a fresh bounded backfill. Health records remain intact
+  and idempotent replay prevents duplicate canonical history.
+- Obsolete durable run history is deleted with `mi_health_sync_runs`; current
+  active/latest run presentation remains current-process state.
 - Agent extraction does not receive blanket write access to the profile. Each
   typed service determines whether a proposed contribution is valid.
 - The ADR establishes a target model only. It does not itself migrate health data,
@@ -394,9 +442,12 @@ decisions here.
 - ADR 0009: Identity Provider — Logto OSS Self-Hosted
 - ADR 0013: Mi Health as Built-in Extensions
 - `docs/plan/v0.7.4-personal-health-data.md`
-- `docs/plan/v0.7.7-profile-and-health-api.md` (`in review`)
+- `docs/plan/v0.7.5-mi-health-sync-runs.md`
+- `docs/plan/v0.7.6-mi-health-asyncio-lock-simplification.md`
 - `docs/architecture/system-architecture.md`
 - `src/spectres/health/models.py`
 - `src/spectres/health/ingestion.py`
 - `src/spectres/health/queries.py`
+- `src/spectres/extensions/mi_health/models.py`
+- `src/spectres/extensions/mi_health/service/checkpoints.py`
 - Agno 3.1.2 `agno/learn/schemas.py` and `agno/learn/stores/user_profile.py`

@@ -22,8 +22,9 @@ from spectres.extensions.mi_health.mapping import (
     map_sleep,
     map_workout,
 )
-from spectres.extensions.mi_health.models import MiHealthBinding
+from spectres.extensions.mi_health.models import MiHealthBinding, MiHealthSyncCheckpoint
 from spectres.extensions.mi_health.service.bindings import MiHealthBindingService, NotBoundError
+from spectres.extensions.mi_health.service.checkpoints import CheckpointConflictError, MiHealthCheckpointService
 from spectres.extensions.mi_health.service.runs import SyncFailureStage, SyncInProgressError, SyncRun, SyncRunStream
 from spectres.extensions.mi_health.service.sessions import MiHealthSessionService
 from spectres.extensions.mi_health.xiaomi import (
@@ -34,8 +35,7 @@ from spectres.extensions.mi_health.xiaomi import (
     XiaomiClient,
     XiaomiError,
 )
-from spectres.health.ingestion import CheckpointConflictError, HealthIngestionService, HealthRecord
-from spectres.health.models import HealthIngestionState
+from spectres.health.ingestion import HealthRecord
 
 logger = logging.getLogger(__name__)
 _BACKFILL_SECONDS = 366 * 86400
@@ -94,14 +94,14 @@ class MiHealthSyncService:
         bindings: MiHealthBindingService,
         sessions: MiHealthSessionService,
         xiaomi: XiaomiClient,
-        ingestion: HealthIngestionService,
+        checkpoints: MiHealthCheckpointService,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        """Inject shared binding, transport, Core ingestion, and volatile state."""
+        """Inject shared binding, transport, Extension checkpoints, and volatile state."""
         self._bindings = bindings
         self._sessions = sessions
         self._xiaomi = xiaomi
-        self._ingestion = ingestion
+        self._checkpoints = checkpoints
         self._clock = clock
         self._locks: dict[str, asyncio.Lock] = {}
         self._active_runs: dict[str, SyncRun] = {}
@@ -179,7 +179,7 @@ class MiHealthSyncService:
         """Read volatile runs and durable checkpoints without contacting Xiaomi."""
         active_run = self._active_runs.get(user_id)
         last_run = self._last_runs.get(user_id)
-        checkpoints = {state.stream: state for state in self._ingestion.checkpoints(user_id, PROVIDER)}
+        checkpoints = {state.stream: state for state in self._checkpoints.checkpoints(user_id)}
         return SyncStatus(
             active_run=_copy_run(active_run) if active_run is not None else None,
             last_run=_copy_run(last_run) if last_run is not None else None,
@@ -211,7 +211,7 @@ class MiHealthSyncService:
             except Exception as exc:
                 failure_stage = _failure_stage(exc)
                 error_code = _error_code(exc)
-                self._ingestion.mark_failed(user_id, PROVIDER, stream, error_code=error_code)
+                self._checkpoints.mark_failed(user_id, stream, error_code=error_code)
                 result = SyncStreamResult(
                     stream=stream,
                     status="failed",
@@ -320,15 +320,14 @@ class MiHealthSyncService:
                 raise AuthenticationRequiredError("Xiaomi rejected the health request after one renewal") from None
 
     async def _sync_stream(self, user_id: str, stream: str, current: HealthSession) -> SyncStreamResult:
-        state = self._ingestion.checkpoint(user_id, PROVIDER, stream)
-        expected_revision = self._ingestion.mark_started(user_id, PROVIDER, stream)
+        state = self._checkpoints.checkpoint(user_id, stream)
+        expected_revision = self._checkpoints.mark_started(user_id, stream)
         now = int(self._clock())
         if stream == "profile":
             payload = await self._xiaomi.read_profile(current)
             records: Sequence[HealthRecord] = [map_profile(payload)]
-            self._ingestion.complete_window(
+            self._checkpoints.complete_window(
                 user_id,
-                PROVIDER,
                 stream,
                 expected_revision=expected_revision,
                 window_end=now,
@@ -343,9 +342,8 @@ class MiHealthSyncService:
             rows = await self._read_window(current, stream, start=start, end=end)
             records = _map_rows(stream, rows)
             final_backfill = index == len(windows) - 1
-            self._ingestion.complete_window(
+            self._checkpoints.complete_window(
                 user_id,
-                PROVIDER,
                 stream,
                 expected_revision=expected_revision,
                 window_end=now if final_backfill else end,
@@ -392,7 +390,7 @@ def _copy_run(run: SyncRun) -> SyncRun:
     return replace(run, streams=list(run.streams))
 
 
-def _stream_health(stream: str, state: HealthIngestionState | None) -> SyncStreamHealth:
+def _stream_health(stream: str, state: MiHealthSyncCheckpoint | None) -> SyncStreamHealth:
     if state is None:
         return SyncStreamHealth(stream, "never_synced", None, None, None, None, False, None)
     latest_failure = state.last_failed_at is not None and (state.last_succeeded_at is None or state.last_failed_at > state.last_succeeded_at)

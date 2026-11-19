@@ -1,4 +1,4 @@
-"""Mi Health account-binding, session, synchronization, and run services."""
+"""Mi Health account-binding, session, synchronization, and checkpoint services."""
 
 from spectres.extensions.mi_health.service.bindings import (
     BindingError,
@@ -9,6 +9,7 @@ from spectres.extensions.mi_health.service.bindings import (
     NotBoundError,
     QrAttemptChallenge,
 )
+from spectres.extensions.mi_health.service.checkpoints import CheckpointConflictError, MiHealthCheckpointService
 from spectres.extensions.mi_health.service.runs import (
     SyncFailureStage,
     SyncInProgressError,
@@ -30,7 +31,9 @@ __all__ = [
     "BindingExistsError",
     "BindingStatus",
     "ChallengeNotFoundError",
+    "CheckpointConflictError",
     "MiHealthBindingService",
+    "MiHealthCheckpointService",
     "MiHealthSessionService",
     "MiHealthSyncService",
     "NotBoundError",
