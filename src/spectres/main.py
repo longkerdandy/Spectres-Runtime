@@ -7,6 +7,7 @@ from agno.os.authz.authorization import Authorization
 from agno.os.interfaces.agui import AGUI
 from agno.workflow import RemoteWorkflow, Workflow, WorkflowFactory
 from fastapi import FastAPI
+from sqlalchemy.orm import sessionmaker
 
 from spectres.agents.team_leader import create_team_leader_agent
 from spectres.agui import patch_agui_native_reasoning
@@ -19,6 +20,7 @@ from spectres.extensions.base import LoadedExtension
 from spectres.extensions.loader import load_extensions
 from spectres.extensions.state import ExtensionStateService
 from spectres.logging import TraceIdMiddleware, configure_logging
+from spectres.profile.services import PreferenceService, ProfileService
 from spectres.scheduler import register_schedules
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,9 @@ def create_agent_os() -> tuple[AgentOS, list[LoadedExtension], ExtensionStateSer
     configure_logging(settings)
     logger.info("Per-user data isolation enabled", extra={"event": "user_isolation_enabled"})
     db = get_postgres_db()
+    core_session_factory = sessionmaker(bind=db.db_engine)
+    profiles = ProfileService(core_session_factory)
+    preferences = PreferenceService(core_session_factory)
     extensions = load_extensions(settings, db)
     extension_state = ExtensionStateService(db, [extension.id for extension in extensions])
     extension_state.initialize()
@@ -75,7 +80,7 @@ def create_agent_os() -> tuple[AgentOS, list[LoadedExtension], ExtensionStateSer
     )
     base_app = FastAPI()
     base_app.add_middleware(UserProfileSyncMiddleware)
-    base_app.include_router(create_api_router(extension_state, extensions))
+    base_app.include_router(create_api_router(extension_state, extensions, profiles=profiles, preferences=preferences))
     return (
         AgentOS(
             name="Spectres Runtime",

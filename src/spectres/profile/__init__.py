@@ -1,0 +1,1 @@
+"""Typed Core UserProfile domain."""

@@ -7,6 +7,8 @@ from pydantic import BaseModel
 
 from spectres.extensions.base import LoadedExtension
 from spectres.extensions.state import ExtensionState, ExtensionStateService
+from spectres.profile.api import create_router as create_profile_router
+from spectres.profile.services import PreferenceService, ProfileService
 
 
 class ExtensionStateResponse(BaseModel):
@@ -49,9 +51,16 @@ def _require_admin(request: Request) -> str:
     return user_id
 
 
-def create_api_router(state_service: ExtensionStateService, extensions: list[LoadedExtension]) -> APIRouter:
-    """Assemble core versioned APIs, including built-in Extension activation."""
+def create_api_router(
+    state_service: ExtensionStateService,
+    extensions: list[LoadedExtension],
+    *,
+    profiles: ProfileService,
+    preferences: PreferenceService,
+) -> APIRouter:
+    """Assemble Core Profile and built-in Extension activation APIs."""
     router = APIRouter(prefix="/api/v1")
+    router.include_router(create_profile_router(profiles=profiles, preferences=preferences))
 
     @router.get("/extensions")
     def list_extensions() -> ExtensionCatalogResponse:

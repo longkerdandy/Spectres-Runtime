@@ -2,7 +2,7 @@
 
 > Current implementation contracts and accepted Extension and Edge target designs
 > for coding agents. Current behavior and future design are labeled separately.
-> Last updated: 2026-11-16.
+> Last updated: 2026-11-20.
 
 ## 1. System Boundaries
 
@@ -90,7 +90,31 @@ ETF Grid is the reference vertical slice:
   One unowned system Schedule handles sync; personal recompute Schedules use
   native CRUD and are never seeded.
 
-### 3.4 Mi Health Extension and Core Personal Health
+### 3.4 Core User Profile
+
+Runtime owns typed current basic information and independent preference entries
+under `src/spectres/profile/`. `profile_basic` stores one current row per owner;
+`profile_preferences` stores one current like/dislike per owner, bounded category,
+and normalized subject. Neither table retains revisions or update attribution.
+
+`GET/PATCH /api/v1/profile/basic` reads and partially upserts basic information.
+Omitted PATCH fields remain unchanged, explicit null clears nullable fields, and
+an empty read does not create a row. `POST/GET/PATCH/DELETE
+/api/v1/profile/preferences` manages independent entries with bounded category
+reads. `ProfileService` and `PreferenceService` are the sole writers; preference
+normalization, explicit correction/reversal/deletion, and bounded inferred
+create/note-merge rules live in the domain service rather than HTTP adapters.
+
+Every route derives its owner from verified request identity, rejects internal
+service identity, and remains self-scoped for administrators. Responses omit owner
+ids and normalization keys; request validation errors do not reflect input values.
+The JWT display name synchronized into Agno's User Directory remains identity
+roster data, not the authoritative Runtime Profile.
+
+Agent Profile/Preference Tools, automatic extraction, prompt-context injection,
+health schema unification, and public health query APIs remain future work.
+
+### 3.5 Mi Health Extension and Core Personal Health
 
 Mi Health is a built-in Extension with owner-scoped China-region Xiaomi account
 binding. It provides QR challenges and approval polling, encrypted credential and
@@ -133,7 +157,7 @@ The Extension contributes one REST router and no Agent tools, Workflows, or
 Schedules. Health recommendations, dense time series, non-China regions,
 password/SMS login, and automated scheduled synchronization remain unimplemented.
 
-### 3.5 Workflows and Scheduled Tasks
+### 3.6 Workflows and Scheduled Tasks
 
 AgentOS polls `agno_schedules`, claims due rows with a PostgreSQL lease, and
 fires one HTTP request per Schedule inside the Runtime process.
@@ -182,7 +206,7 @@ recompute have no ordering guarantee.
 Do not add a custom scheduler, Action abstraction, dispatch registry, parallel
 Schedule API, or cross-Schedule dependency layer.
 
-### 3.6 Authentication, Authorization, and Data Isolation
+### 3.7 Authentication, Authorization, and Data Isolation
 
 Logto owns users and `user`/`admin` roles. AgentOS verifies JWT signature,
 issuer, audience, and expiry, enforces Agno-native scopes, and provides the JIT
@@ -223,7 +247,7 @@ relevant Extension isolation tests when changing these boundaries. See
 [Authentication and Authorization](authentication-and-authorization.md) for token
 and scope details.
 
-### 3.7 Persistence and Custom Tables
+### 3.8 Persistence and Custom Tables
 
 - Agno owns `ai.agno_*` tables; access them only through Agno APIs. Logto owns a
   separate database and must not be queried as Runtime application storage.
@@ -250,24 +274,28 @@ and scope details.
 | `mi_health_bindings` | Private | One encrypted Xiaomi session per owner; revision-checked atomic rotation and explicit deletion |
 | `mi_health_qr_attempts` | Private | Active QR attempt with encrypted `lp`; terminal/cancelled/superseded attempts are deleted |
 | `mi_health_sync_checkpoints` | Private Extension | Safe per-stream checkpoints with revisions and no provider page cursors; deleted on confirmed unbind |
+| `profile_basic` | Private Core | One current manually written basic row per owner; partial updates preserve omitted fields |
+| `profile_preferences` | Private Core | Independent current likes/dislikes keyed by owner/category/normalized subject through `PreferenceService` |
 | `health_profiles` | Private Core | Latest snapshot per `(user_id, provider)` with selected context and goals |
 | `health_daily_summaries` | Private Core | Correctable history per `(user_id, provider, day)` with partial metric merges |
 | `health_sleep_sessions` | Private Core | Raw sleep events keyed by deterministic provider identity; tombstoned history |
 | `health_body_measurements` | Private Core | Weight/composition history with explicit availability and Numeric values |
 | `health_workouts` | Private Core | Workout summaries without tracks or unverified canonical activity mappings |
 
-Runtime state models live in `src/spectres/extensions/state.py`; Core health
-models live in `src/spectres/health/models.py`; Extension domain models live in
-each Extension's `models.py`. Preserve ETF Grid ledger replay order and composite
-upsert keys, and do not create a second canonical position, session, health
-metric, or Schedule store.
+Runtime state models live in `src/spectres/extensions/state.py`; Core Profile
+models live in `src/spectres/profile/models.py`; Core health models live in
+`src/spectres/health/models.py`; Extension domain models live in each Extension's
+`models.py`. Preserve ETF Grid ledger replay order and composite upsert keys, and
+do not create a second canonical position, session, profile, health metric, or
+Schedule store.
 
-### 3.8 Configuration and Observability
+### 3.9 Configuration and Observability
 
 Typed pydantic-settings uses explicit environment variables and separate
 development/test base files with untracked local overrides. Structured logs go
 to stdout and daily JSONL files with trace correlation. Log failures and
-sensitive-operation audits without credentials, tokens, or health data.
+sensitive-operation audits without credentials, tokens, profile values, or health
+data.
 
 ## 4. Runtime Assembly and Execution Paths
 

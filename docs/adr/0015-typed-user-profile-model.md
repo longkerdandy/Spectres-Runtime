@@ -2,7 +2,7 @@
 
 - **Status**: Proposed
 - **Date**: 2026-11-18
-- **Updated**: 2026-11-19
+- **Updated**: 2026-11-20
 - **Deciders**: Project owner + architecture discussion
 - **Amends**: ADR 0013 for Core health ownership, Mi Health synchronization state, and unbinding retention
 
@@ -20,9 +20,10 @@ Profile data has three sources:
 - **Agent**: values extracted, summarized, or inferred by an Agent from
   conversations or other information.
 
-Source is not a useful top-level boundary for the logical profile. The same field
-may accept contributions from all three sources. For example, a weight may come
-from a manual entry, a scale, or an explicit measurement reported in conversation.
+Source is not a useful top-level boundary for the logical profile. A field may
+accept contributions from multiple sources according to its update rules. For
+example, a weight may come from a manual entry or a scale, while a preference may
+come from a manual entry, explicit Agent extraction, or bounded Agent inference.
 These entry points do not require persisted update-attribution metadata.
 
 Fields also have different retention requirements. Current personal attributes
@@ -42,8 +43,16 @@ separate, deliberately small identity roster and is not a general profile store.
 Runtime already has Core-owned `health_*` tables keyed around provider-separated
 current and historical records. Those tables are a starting point, not an
 unchangeable boundary. Health data belongs inside the UserProfile logical model,
-and the existing schema may be migrated to support unified current values and
+and the existing schema must be rebuilt to support unified current values and
 multi-source updates.
+
+The project is still in active development and has no production data-retention
+commitment. The owner has explicitly authorized discarding existing Runtime
+profile and health data during this schema alignment. Consequently, the initial
+implementation does not need a data-preserving upgrade, legacy archive, or
+cross-provider migration-conflict algorithm. Schema changes remain versioned
+through Alembic, while the supported development upgrade path is a full database
+reset followed by migration from empty and an explicit fresh synchronization.
 
 The project has decided to keep PostgreSQL as the authoritative profile store.
 The next step is to define a deliberately typed logical model without introducing
@@ -82,7 +91,7 @@ UserProfile
 ├── Basic Information        Current personal attributes and interaction settings
 ├── Preferences              Current categorized likes and dislikes
 └── Health
-    ├── Health Context       Current height, demographic context, and goals
+    ├── Health Context       Current height and health/activity goals
     ├── Daily Summaries      Historical daily health metrics
     ├── Body Measurements    Historical weight and body-composition records
     ├── Sleep Sessions       Historical sleep events
@@ -93,11 +102,11 @@ Manual, Device, and Agent are update entry points, not source classifications
 stored on records. They are not separate profile sections and do not have separate
 canonical copies of the same field.
 
-An Agent contribution uses the same typed table and domain service as a UI or
-device contribution for that data type. If no predefined table and field exist for
-an Agent-produced value, that value does not enter the authoritative UserProfile.
-Adding a new data type requires an explicit schema, validation, ownership, and
-service decision rather than insertion into a catch-all JSON profile.
+The initial model accepts Agent writes only to `profile_preferences` through
+`PreferenceService`. Agent-produced values for `profile_basic` or any health table
+remain transient conversation output. Adding a new Agent-writable data type
+requires an explicit schema, validation, ownership, and service decision rather
+than insertion into a catch-all JSON profile.
 
 ### 3. Use closed, predefined table schemas
 
@@ -117,7 +126,7 @@ The initial target table set is:
 |-------|---------------------------|---------|
 | `profile_basic` | One current row per user; no revision history initially | Preferred name, birth date, sex, broad textual location, timezone, biography, language, response detail, and measurement units |
 | `profile_preferences` | Multiple current rows per user; one row per category and normalized subject; no revision history initially | Interest likes and dislikes for bounded categories, with optional notes |
-| `health_profile` | One current row per user | Height, birth year, sex, and current health/activity goals |
+| `health_profile` | One current row per user | Height and current health/activity goals |
 | `health_daily_summaries` | One correctable row per user and local health day | Daily activity, heart-rate, SpO2, and sleep metrics |
 | `health_body_measurements` | Historical correctable measurements | Weight, BMI, and body composition with explicit availability |
 | `health_sleep_sessions` | Historical correctable events | Sleep intervals, stages, and related metrics |
@@ -140,7 +149,7 @@ category            String(32), bounded allowlist
 subject             String(200), display value
 normalized_subject  String(200), internal normalization for deduplication
 sentiment           String(16), like or dislike
-note                Text, optional Agent- or user-supplied context
+note                Text, optional preference context or concise inference rationale
 created_at          DateTime(timezone=True)
 updated_at          DateTime(timezone=True)
 ```
@@ -155,10 +164,15 @@ of the initial model. Enforce uniqueness on `(user_id, category,
 normalized_subject)` and index `(user_id, category, updated_at)` for bounded
 category reads.
 
-`note` preserves nuance for one subject; it is not a whole-category biography.
+`note` preserves concise context or an inference rationale for one subject; it is
+not a whole-category biography or a raw conversation transcript.
 This preference-specific schema is not a generic fact table because every column
 has defined preference semantics and arbitrary keys, values, and categories are
 rejected.
+
+`profile_basic` is the sole authoritative owner of birth date and sex.
+`health_profile` does not duplicate sex or store a derived birth year. Health use
+cases that need demographic context read it through the Profile domain service.
 
 Current weight is queried from body-measurement history rather than duplicated as
 an independently editable field in `health_profile`. Ingestion checkpoints and
@@ -206,71 +220,76 @@ times separately from synchronization time.
 
 ### 7. Handle multi-source updates in dedicated domain services
 
-Every source calls the service that owns the target data type:
+Every permitted source calls the service that owns the target data type:
 
 ```text
-Web UI             -> Profile or Health domain service
-Device adapter     -> Health domain service
-Agent extraction   -> Profile or Health domain service
+Web UI               -> Profile or Health domain service
+Device adapter       -> Health domain service
+Agent preference Tool -> PreferenceService
 ```
 
 No source writes another domain's tables directly. An Agent must not issue SQL or
 write a parallel generic health/profile object.
 
-The initial `profile_basic` contributors are the Web UI for explicit manual input
-and Agent extraction for explicit conversational input. Both call the Profile
-domain service, which is the sole database writer. Device adapters cannot update
-`profile_basic`.
+The initial `profile_basic` contributor is the Web UI for explicit manual input,
+which calls the Profile domain service as the sole database writer. Device
+adapters and Agents cannot update `profile_basic`. Agent-produced basic values
+may remain transient conversation output but cannot become authoritative profile
+values.
 
 Web UI preference operations and Agent preference Tools call the same
 `PreferenceService`, which is the sole preference database writer. Before writing,
 an Agent searches the owner's existing entries in the relevant category and then
-creates, updates, or deletes one or more independent entries. It must not replace
-the owner's whole preference document or issue SQL. Tool schemas never accept a
-user id; ownership comes only from verified run context.
+creates, updates, or deletes one or more independent entries subject to the rules
+below. It must not replace the owner's whole preference document or issue SQL.
+Tool schemas never accept a user id; ownership comes only from verified run
+context.
+
+Agents cannot write health tables. Manual measurements and device measurements
+enter through their respective health domain services.
 
 Update rules are intentionally specific and may be hard-coded. Examples:
 
-- A preferred-name update is accepted from the UI or from an explicit Agent
-  extraction such as a user asking to be addressed differently. A device cannot
-  update it, and an unrelated newer name mention does not automatically replace
-  an existing setting.
-- A birth date can be accepted from the UI or an explicit conversation. Conflicting
-  or uncertain Agent output must not silently overwrite an existing value.
+- A preferred-name or birth-date update is accepted only from explicit UI input.
+  An Agent may suggest either value in conversation but cannot persist it.
 - An explicit user statement of a like or dislike may directly create or update a
   preference entry. A recommendation request or an inference from a single action
-  is not itself an authoritative preference.
-- A refinement updates the existing entry for the same category and subject. An
-  explicit reversal changes its `sentiment`; it does not create a competing row.
-- A statement that the user no longer likes a subject deletes that preference
-  rather than assuming a dislike. A separate explicit dislike changes the
-  sentiment to `dislike`.
-- A correction of the subject updates the existing entry rather than leaving two
-  contradictory rows. Agent-generated notes summarize explicitly supplied
-  information and must not invent additional interests.
-- A weight row can represent a manual measurement, a device measurement, or an
-  explicit user-reported measurement extracted by an Agent. An Agent inference
-  that the user may have gained weight is not a measurement and cannot be stored
-  as one.
+  is not sufficient evidence for an inferred preference.
+- A supported Agent inference may create a missing preference entry. It may also
+  update an existing entry only when retaining the same `sentiment` and merging
+  new concise context into `note` without discarding existing context. An
+  inference must not change `sentiment` or delete an entry.
+- A refinement updates the existing entry for the same category and subject. Only
+  explicit user input, through the UI or conversation, may reverse its
+  `sentiment`; a reversal does not create a competing row.
+- An explicit statement that the user no longer likes a subject deletes that
+  preference rather than assuming a dislike. A separate explicit dislike changes
+  the sentiment to `dislike`.
+- An explicit correction of the subject updates the existing entry rather than
+  leaving two contradictory rows. Agent-generated notes may summarize explicitly
+  supplied information or record a concise inference rationale, but must not
+  store raw conversation transcripts or invent unrelated interests.
+- A weight row can represent only a manual measurement or a device measurement.
+  Agents cannot persist weight measurements or inferred weight changes.
 - Multiple device reports for the same daily metric are not summed automatically.
   The daily-health service defines each metric's update and correction behavior in
   dedicated code.
 
 These examples establish the style of the rules, not a universal precedence
-algorithm. The exact field/update-entry-point matrix remains part of the
-implementation contracts. Update rules cannot depend on knowing which entry point
-wrote the existing value because that attribution is not persisted.
+algorithm. The exact UI/device update matrix for non-preference fields remains
+part of the implementation contracts. Update rules cannot depend on knowing which
+entry point wrote the existing value because that attribution is not persisted.
 
-### 8. Integrate the existing health schema into UserProfile
+### 8. Rebuild the existing health schema into UserProfile
 
 The target logical model has one current health context per user and one canonical
 daily summary per user and day. This changes the current provider-separated
 direction:
 
-- Migrate `health_profiles` from one current row per `(user_id, provider)` toward
-  one `health_profile` row per `user_id`.
-- Migrate `health_daily_summaries` from one row per `(user_id, provider, day)`
-  toward one row per `(user_id, day)`, with metric-specific update rules.
+- Rebuild `health_profiles` from one current row per `(user_id, provider)` into
+  one logical `health_profile` row per `user_id`.
+- Rebuild `health_daily_summaries` from one row per `(user_id, provider, day)`
+  into one row per `(user_id, day)`, with metric-specific update rules.
 - Keep stable external record identities on body measurements, sleep sessions, and
   workouts so historical replays, corrections, tombstones, and duplicate
   investigation remain possible. These integration keys do not record who updated
@@ -296,11 +315,26 @@ direction:
   per-stream checkpoints; runs and checkpoints have different cardinality and
   lifecycle semantics.
 
-Before changing the existing provider-separated health schema, an implementation
-milestone must define a reviewed data-migration procedure for current
-provider-separated rows, including conflict handling when two providers already
-supplied different values. This ADR does not authorize destructive deletion of
-existing provider contributions during that migration.
+During the current development phase, the Core schema revision may drop and
+recreate `health_profiles` and `health_daily_summaries` without copying their
+rows. Existing height, goals, daily metrics, `birth_year`, and `sex` in those
+tables are disposable. No legacy archive, row transformation, provider-conflict
+selection, or birth-year-to-birth-date conversion is required. Users enter
+current basic information again through the UI, and the next explicit Mi Fitness
+synchronization repopulates health data.
+
+The supported development upgrade path is a full Runtime database reset with
+`scripts/reset_db.py`, followed by normal Core and Extension migrations from an
+empty database. This also clears Mi Health checkpoints so the next explicit
+synchronization performs a fresh bounded backfill. An in-place current/daily
+schema rebuild without clearing checkpoints is not a supported upgrade because
+incremental synchronization could otherwise skip discarded days. Core migrations
+must not clear the Extension-owned checkpoint table directly.
+
+This destructive development policy expires before Runtime data acquires a
+production retention guarantee. A future release that must preserve existing
+profile or health data requires a separate reviewed migration decision and
+implementation plan.
 
 The checkpoint ownership transfer removes Core `health_ingestion_states` and
 creates `mi_health_sync_checkpoints`. Because Core migrations run before Extension
@@ -333,9 +367,8 @@ neither a vector store nor a dedicated recommendation engine.
 
 The later Agent-usage design may hard-code which small fields enter ordinary prompt
 context and which require read-only Tools. It need not introduce a dynamic usage
-policy engine. That design, including remaining update-confirmation rules and
-sensitive-field access, is explicitly deferred and does not change the storage
-decisions here.
+policy engine. That design, including sensitive-field access, is explicitly
+deferred and does not change the storage decisions here.
 
 ## Alternatives Considered
 
@@ -390,8 +423,8 @@ decisions here.
 
 - Runtime owns a cohesive UserProfile model while retaining separate, focused
   tables and services for different data types.
-- UI, device, and Agent writers can contribute to the same field without creating
-  source-specific canonical copies.
+- Manual and Agent writers share typed preference entries, while manual and device
+  writers share typed health data, without source-specific canonical copies.
 - Developers must write explicit validation and update code when adding a profile
   field. This is an intentional cost, not an extensibility failure.
 - Interest preferences support independent Agent and user corrections, negative
@@ -399,13 +432,21 @@ decisions here.
 - Preference updates require careful existing-entry lookup and normalization to
   reduce duplicates. Basic string normalization cannot resolve every alias or
   ambiguous subject.
+- Agents write only preference entries. Supported inference can create entries and
+  refine same-sentiment notes, but only explicit user input can reverse sentiment
+  or delete entries.
 - Current-value overwrites and preference-entry deletion discard the previous
   current state by design. Fields or entries requiring history must use an
   explicitly historical model instead.
-- Runtime cannot report which UI, device, or Agent last changed a value. Adding
-  update attribution later requires a separate decision and schema migration.
-- Existing provider-separated health profiles and daily summaries require a
-  reviewed migration and explicit handling of already conflicting values.
+- Runtime cannot report which UI, device, or Agent last changed a value or reliably
+  distinguish explicit from inferred preferences after persistence. Adding update
+  attribution or preference classification later requires a separate decision and
+  schema migration; existing entries cannot be retroactively classified.
+- The development health-schema rebuild intentionally discards existing current
+  profile and daily-summary rows. Existing development installations require a
+  full reset; no legacy archive or data-preserving upgrade is provided.
+- Before production data must be preserved, a separate migration decision must
+  replace this development-only reset policy.
 - Latest body measurements are queries over history rather than a second editable
   current-weight store.
 - Mi Health owns its synchronization checkpoints and can clear them on unbinding
@@ -416,26 +457,20 @@ decisions here.
   and idempotent replay prevents duplicate canonical history.
 - Obsolete durable run history is deleted with `mi_health_sync_runs`; current
   active/latest run presentation remains current-process state.
-- Agent extraction does not receive blanket write access to the profile. Each
-  typed service determines whether a proposed contribution is valid.
-- The ADR establishes a target model only. It does not itself migrate health data,
-  enable Agno `LearningMachine`, add Agent Tools, change prompt context, or define
-  the final field/update-entry-point matrix.
+- The ADR establishes a target model only. It does not itself rebuild health
+  tables, enable Agno `LearningMachine`, add Agent Tools, change prompt context,
+  or define the final field/update-entry-point matrix.
 
 ## Open Questions for Refinement
 
 1. What are the exact initial fields for `profile_basic` and each health table?
-2. Which sources may update each non-preference field, and what confirmation or
-   conflict rule applies to each update?
+2. Which UI or device entry points may update each non-preference field, and what
+   confirmation or conflict rule applies to each update?
 3. Should broad textual location and home location remain separate fields?
 4. How should Agents resolve aliases and ambiguous preference subjects without a
    global entity catalog?
 5. What update rules should each daily health metric use when multiple devices
    report the same day?
-6. How should existing provider-separated current and daily rows be migrated when
-   their values conflict?
-7. Which remaining Agent extractions require confirmation, and which should stay
-   transient conversation output rather than authoritative profile data?
 
 ## References
 
@@ -444,6 +479,9 @@ decisions here.
 - `docs/plan/v0.7.4-personal-health-data.md`
 - `docs/plan/v0.7.5-mi-health-sync-runs.md`
 - `docs/plan/v0.7.6-mi-health-asyncio-lock-simplification.md`
+- `docs/plan/v0.8.0-typed-user-profile-foundation.md`
+- `docs/plan/v0.8.1-unified-user-profile-health.md`
+- `docs/plan/v0.8.2-agent-preference-tools.md`
 - `docs/architecture/system-architecture.md`
 - `src/spectres/health/models.py`
 - `src/spectres/health/ingestion.py`

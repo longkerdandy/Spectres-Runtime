@@ -32,7 +32,7 @@ def migrate_schema(engine: Engine, *, script_location: str | Path, version_table
 
 
 def migrate_core_schema(engine: Engine) -> None:
-    """Migrate only Runtime Core state and Core-owned health tables."""
+    """Migrate only Runtime Core state and Core-owned profile/health tables."""
     migrate_schema(
         engine,
         script_location=Path(__file__).parent / "migrations",

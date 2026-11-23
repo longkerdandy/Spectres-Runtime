@@ -1,4 +1,4 @@
-"""Alembic environment for Core-owned Runtime and health schema revisions."""
+"""Alembic environment for Core-owned Runtime, profile, and health revisions."""
 
 from alembic import context
 

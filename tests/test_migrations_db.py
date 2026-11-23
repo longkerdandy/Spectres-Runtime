@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from sqlalchemy import Engine, MetaData, create_engine, func, inspect, select, text
+from sqlalchemy import Engine, MetaData, UniqueConstraint, create_engine, func, inspect, select, text
 from sqlalchemy.orm import Session
 
 from spectres.config import settings
@@ -16,6 +16,7 @@ from spectres.extensions.etf_grid.models import EtfGridBase, EtfGridCandle
 from spectres.extensions.mi_health.models import MiHealthBase, MiHealthBinding
 from spectres.extensions.state import ExtensionStateBase, RuntimeExtensionState
 from spectres.health.models import HealthBase
+from spectres.profile.models import ProfileBase
 
 pytestmark = [pytest.mark.integration, pytest.mark.db]
 _ROOT = Path(__file__).parents[1] / "src" / "spectres"
@@ -57,7 +58,8 @@ def _assert_model_shape(engine: Engine, metadata: MetaData) -> None:
             assert actual[column.name]["nullable"] == column.nullable
             assert actual[column.name]["type"].compile(engine.dialect) == column.type.compile(engine.dialect)
         assert set(inspector.get_pk_constraint(table.name)["constrained_columns"]) == set(table.primary_key.columns.keys())
-        assert {index["name"] for index in inspector.get_indexes(table.name)} == {index.name for index in table.indexes}
+        expected_indexes = {index.name for index in table.indexes} | {constraint.name for constraint in table.constraints if isinstance(constraint, UniqueConstraint)}
+        assert {index["name"] for index in inspector.get_indexes(table.name)} == expected_indexes
 
 
 def test_empty_schema_reaches_independent_heads_repeatedly_with_matching_models(isolated_engine: Engine) -> None:
@@ -73,15 +75,18 @@ def test_empty_schema_reaches_independent_heads_repeatedly_with_matching_models(
     tables = set(inspector.get_table_names())
     assert {name for name in tables if name.startswith("health_")} == set(HealthBase.metadata.tables)
     assert len([name for name in tables if name.startswith("health_")]) == 5
+    assert {name for name in tables if name.startswith("profile_")} == set(ProfileBase.metadata.tables)
+    assert len([name for name in tables if name.startswith("profile_")]) == 2
     assert {"runtime_schema_version", "etf_grid_schema_version", "mi_health_schema_version"} <= tables
     assert "health_ingestion_states" not in tables
     assert "mi_health_sync_runs" not in tables
     with Session(isolated_engine) as session:
-        assert session.scalar(text("SELECT version_num FROM runtime_schema_version")) == "0003_core_checkpoint_cleanup"
+        assert session.scalar(text("SELECT version_num FROM runtime_schema_version")) == "0004_typed_user_profile"
         assert session.scalar(text("SELECT version_num FROM etf_grid_schema_version")) == "0001_etf_grid_baseline"
         assert session.scalar(text("SELECT version_num FROM mi_health_schema_version")) == "0003_mi_health_sync_checkpoints"
     _assert_model_shape(isolated_engine, ExtensionStateBase.metadata)
     _assert_model_shape(isolated_engine, HealthBase.metadata)
+    _assert_model_shape(isolated_engine, ProfileBase.metadata)
     _assert_model_shape(isolated_engine, EtfGridBase.metadata)
     _assert_model_shape(isolated_engine, MiHealthBase.metadata)
     assert not any(name.startswith("agno_") for name in tables)

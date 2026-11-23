@@ -12,8 +12,9 @@ def get_postgres_db() -> PostgresDb:
     """Return the process-wide Agno PostgreSQL adapter, creating it lazily.
 
     The single db handle also owns the single SQLAlchemy engine
-    (``db.db_engine``, a public Agno attribute): Agno's own tables and the
-    extensions' business tables share one connection pool. Agno builds the
+    (``db.db_engine``, a public Agno attribute): Agno's own tables, Core
+    profile/health tables, and Extension business tables share one connection
+    pool. Agno builds the
     engine with ``pool_pre_ping=True`` (``agno.db.postgres._engine_options``),
     which recycles connections killed when the test database is dropped and
     recreated between integration tests.
