@@ -7,6 +7,7 @@ from agno.models.openai.like import OpenAILike
 from agno.tools.toolkit import Toolkit
 
 from spectres.config import settings
+from spectres.profile.toolkit import ProfileToolkit
 from spectres.tools.builtin import get_builtin_tools
 
 
@@ -31,13 +32,18 @@ def _create_model() -> Model:
     )
 
 
-def create_team_leader_agent(db: PostgresDb, extra_tools: list[Toolkit] | None = None) -> Agent:
+def create_team_leader_agent(
+    db: PostgresDb,
+    extra_tools: list[Toolkit] | None = None,
+    profile_toolkit: ProfileToolkit | None = None,
+) -> Agent:
     """Create and return the Team Leader Agent.
 
     Args:
         db: Persistent PostgreSQL storage for sessions and chat history.
-        extra_tools: Extension toolkits appended after the built-in tools
+        extra_tools: Extension toolkits appended after the built-in and Profile tools
             (loaded via ``spectres.extensions.loader``).
+        profile_toolkit: Shared owner-scoped preference Tools from Core composition.
 
     Returns:
         Configured Agno Agent instance.
@@ -47,10 +53,21 @@ def create_team_leader_agent(db: PostgresDb, extra_tools: list[Toolkit] | None =
         name="Team Leader Agent",
         model=_create_model(),
         db=db,
-        tools=[*get_builtin_tools(), *(extra_tools or [])],
+        tools=[*get_builtin_tools(), *([profile_toolkit] if profile_toolkit is not None else []), *(extra_tools or [])],
         instructions=[
             "You are the Team Leader Agent for Spectres Runtime.",
             "Answer user questions using the available tools when needed.",
+            "Profile Tools manage only the current owner's preference entries. Always search the relevant category before a mutation; "
+            "resolve ambiguous aliases or multiple matches by asking a clarification instead of creating competing rows.",
+            "For an explicit statement such as 'I like sci-fi novels' or 'I dislike horror movies', search then use "
+            "apply_explicit_preference. For a correction or 'Actually I love that movie now', update the matched entry rather than creating another.",
+            "For 'I no longer like that book', resolve the exact like entry and use delete_explicit_preference; do not infer or create a dislike. "
+            "A separate explicit 'I dislike that book' uses apply_explicit_preference.",
+            "Recommendation requests only search bounded relevant likes, dislikes, and notes; they never mutate preferences by themselves.",
+            "Use record_inferred_preference only for repeated supported evidence, never for one observed action or a recommendation request. "
+            "Keep rationale concise. If inference conflicts with existing sentiment, make no change and ask for explicit confirmation.",
+            "Never persist suggested names, birth dates, weight, health goals, arbitrary attributes, or raw transcripts. No Agent Tool may write "
+            "basic information or health data. Do not use Shell, SQL, Agno learning APIs, or Extensions to bypass Profile domain rules.",
             "Extension tools (e.g. etf_grid) never raise: they return a JSON envelope — "
             '{"ok": true, "data": ...} on success, {"ok": false, "error": {"type", "message", "trace_id", "hint"}} on failure.',
             'When a tool returns "ok": false, follow error.hint: use the shell tool to grep the Runtime log '

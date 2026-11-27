@@ -63,3 +63,23 @@ def test_team_leader_instructions_document_tool_error_contract() -> None:
     assert '"ok": false' in text
     assert "trace_id" in text
     assert "logs/runtime-YYYY-MM-DD.jsonl" in text
+
+
+def test_team_leader_includes_profile_toolkit_and_preference_safety_instructions() -> None:
+    """The Agent receives shared Profile Tools and explicit/inferred interaction boundaries."""
+    from spectres.profile.services import PreferenceService
+    from spectres.profile.toolkit import ProfileToolkit
+
+    toolkit = ProfileToolkit(preferences=MagicMock(spec=PreferenceService))
+    agent = create_team_leader_agent(MagicMock(spec=PostgresDb), profile_toolkit=toolkit)
+
+    assert isinstance(agent.tools, list)
+    assert toolkit in agent.tools
+    instructions = agent.instructions
+    assert isinstance(instructions, list)
+    text = "\n".join(str(item) for item in instructions)
+    assert "Always search the relevant category before a mutation" in text
+    assert "do not infer or create a dislike" in text
+    assert "never for one observed action or a recommendation request" in text
+    assert "No Agent Tool may write" in text
+    assert "Do not use Shell, SQL, Agno learning APIs" in text

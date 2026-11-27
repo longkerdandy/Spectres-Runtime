@@ -43,7 +43,7 @@ def mocked_main(monkeypatch: pytest.MonkeyPatch) -> MockedMain:
     replacements: dict[str, Any] = {
         "get_postgres_db": lambda: mock_db,
         "load_extensions": lambda *args, **kwargs: [],
-        "create_team_leader_agent": lambda db, extra_tools=None: mock_agent,
+        "create_team_leader_agent": lambda db, extra_tools=None, profile_toolkit=None: mock_agent,
         "register_schedules": lambda *args, **kwargs: None,
         # Logging wiring is covered by test_logging; keep the root logger untouched here.
         "configure_logging": lambda *args, **kwargs: None,
@@ -136,6 +136,7 @@ def test_cors_preflight_rejects_unlisted_origin(test_client: TestClient) -> None
             "Access-Control-Request-Method": "POST",
         },
     )
+    assert response.status_code == 200
     assert response.headers.get("access-control-allow-origin") != "http://evil.example.com"
 
 
@@ -188,3 +189,36 @@ def test_mount_extension_routers_reuses_initialized_state_service(monkeypatch: p
     main_module.mount_extension_routers(app, [], state_service)
 
     include.assert_called_once_with(app, [], state_service)
+
+
+def test_agent_and_profile_router_receive_the_same_preference_service(mocked_main: MockedMain, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Core composition reuses one PreferenceService for HTTP and Agent preference Tools."""
+    main_module = mocked_main.module
+    preference_service = MagicMock()
+    profile_toolkit = MagicMock()
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(main_module, "PreferenceService", lambda session_factory: preference_service)
+    monkeypatch.setattr(main_module, "ProfileToolkit", lambda *, preferences: profile_toolkit if preferences is preference_service else None)
+    monkeypatch.setattr(main_module, "ExtensionStateService", lambda *args, **kwargs: MagicMock())
+
+    def capture_agent(db: object, extra_tools: object = None, profile_toolkit: object = None) -> MagicMock:
+        captured["agent_profile_toolkit"] = profile_toolkit
+        agent = MagicMock()
+        agent.id = "team-leader"
+        agent.name = "Team Leader Agent"
+        return agent
+
+    def capture_router(*args: object, **kwargs: object) -> object:
+        from fastapi import APIRouter
+
+        captured["router_preferences"] = kwargs["preferences"]
+        return APIRouter()
+
+    monkeypatch.setattr(main_module, "create_team_leader_agent", capture_agent)
+    monkeypatch.setattr(main_module, "create_api_router", capture_router)
+    monkeypatch.setattr(main_module, "AgentOS", MagicMock())
+
+    main_module.create_agent_os()
+
+    assert captured["agent_profile_toolkit"] is profile_toolkit
+    assert captured["router_preferences"] is preference_service

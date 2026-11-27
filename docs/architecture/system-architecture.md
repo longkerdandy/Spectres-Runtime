@@ -2,7 +2,7 @@
 
 > Current implementation contracts and accepted Extension and Edge target designs
 > for coding agents. Current behavior and future design are labeled separately.
-> Last updated: 2026-11-20.
+> Last updated: 2026-11-27.
 
 ## 1. System Boundaries
 
@@ -55,6 +55,10 @@ calling Logto per request.
   Tavily retains `basic` search depth.
 - Stable tool names support Client renderers. Extension tools share the same
   Team Leader and return structured success/error envelopes.
+- The Core Profile Toolkit adds four on-demand operations for searching the
+  current owner's preferences, applying explicit statements, deleting explicit
+  preferences, and recording bounded inferences. It derives ownership from
+  verified `RunContext.user_id` and shares `PreferenceService` with the HTTP API.
 
 ### 3.2 Built-in Extensions
 
@@ -114,9 +118,14 @@ roster data, not the authoritative Runtime Profile.
 `UserProfileQueryService.health_context()` composes birth date and sex from
 `profile_basic`, unified height/goals from Core health, and the latest non-deleted
 historical weight. Its typed result excludes provider payloads, source identities,
-and synchronization metadata. Agent Profile/Preference Tools, automatic
-extraction, prompt-context injection, and public health query APIs remain future
-work.
+and synchronization metadata. Agent preference reads are bounded to a declared
+category with optional normalized-subject and sentiment filters. Explicit Agent
+writes may create, correct, reverse, or delete one owner-matched entry; inferred
+writes may only create a missing entry or merge concise same-sentiment context.
+The service rejects inferred reversals, and no Agent Tool writes basic
+information, health data, arbitrary attributes, or generic learning records.
+Automatic extraction, background learning, prompt-context injection, and public
+health query APIs remain future work.
 
 ### 3.5 Mi Health Extension and Core Personal Health
 

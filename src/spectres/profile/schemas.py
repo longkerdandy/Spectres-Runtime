@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from spectres.profile.normalization import clean_language, clean_note, clean_subject, clean_timezone
+from spectres.profile.normalization import clean_language, clean_note, clean_subject, clean_timezone, normalize_subject
 
 Sex = Literal["female", "male", "other"]
 ResponseDetail = Literal["auto", "concise", "detailed"]
@@ -98,10 +98,33 @@ class PreferenceUpdate(ProfileInput):
     _note = field_validator("note")(clean_note)
 
 
+class PreferenceSearchInput(ProfileInput):
+    """One bounded owner/category preference search from an Agent run."""
+
+    category: PreferenceCategory
+    subject_query: str | None = Field(default=None, min_length=1, max_length=200)
+    sentiment: PreferenceSentiment | None = None
+    limit: int = Field(default=50, ge=1, le=200)
+
+    @field_validator("subject_query")
+    @classmethod
+    def normalized_query(cls, value: str | None) -> str | None:
+        """Match normalized substrings without accepting blank queries."""
+        if value is None:
+            return None
+        return normalize_subject(value)
+
+
 class ExplicitPreferenceInput(PreferenceCreate):
     """One conversation-authorized explicit write, optionally targeting an id."""
 
     preference_id: uuid.UUID | None = None
+
+
+class DeletePreferenceInput(ProfileInput):
+    """One owner-matched explicit preference deletion."""
+
+    preference_id: uuid.UUID
 
 
 class InferredPreferenceInput(ProfileInput):

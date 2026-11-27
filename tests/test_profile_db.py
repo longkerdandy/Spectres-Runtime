@@ -41,7 +41,10 @@ def _create(subject: str = "The Expanse", *, category: str = "book", sentiment: 
 
 
 def _explicit(subject: str = "The Expanse", *, sentiment: str = "like", note: str | None = None) -> ExplicitPreferenceInput:
-    return ExplicitPreferenceInput(category="book", subject=subject, sentiment=sentiment, note=note)  # type: ignore[arg-type]
+    arguments: dict[str, str] = {"category": "book", "subject": subject, "sentiment": sentiment}
+    if note is not None:
+        arguments["note"] = note
+    return ExplicitPreferenceInput.model_validate(arguments)
 
 
 def _inferred(*, sentiment: str = "like", rationale: str = "Repeated explicit genre choices") -> InferredPreferenceInput:
@@ -192,6 +195,12 @@ def test_explicit_conversation_write_refines_reverses_and_preserves_note(service
     assert reversed_.entry.id == created.entry.id
     assert reversed_.entry.sentiment == "dislike"
     assert reversed_.entry.note == "Now explicit dislike"
+    cleared = preferences.apply_explicit(
+        "alice",
+        ExplicitPreferenceInput(category="book", subject="The Expanse", sentiment="dislike", note=None),
+    )
+    assert cleared.operation == "updated"
+    assert cleared.entry.note is None
     assert preferences.list("alice").total == 1
 
 

@@ -103,6 +103,7 @@ class PreferenceService:
         user_id: str,
         *,
         category: PreferenceCategory | None = None,
+        subject_query: str | None = None,
         sentiment: PreferenceSentiment | None = None,
         limit: int = 50,
         offset: int = 0,
@@ -116,6 +117,8 @@ class PreferenceService:
         filters = [ProfilePreference.user_id == owner]
         if category is not None:
             filters.append(ProfilePreference.category == category)
+        if subject_query is not None:
+            filters.append(ProfilePreference.normalized_subject.contains(normalize_subject(subject_query), autoescape=True))
         if sentiment is not None:
             filters.append(ProfilePreference.sentiment == sentiment)
         with self._session_factory() as session:
@@ -265,7 +268,7 @@ def _apply_explicit_values(row: ProfilePreference, data: ExplicitPreferenceInput
     row.subject = clean_subject(data.subject)
     row.normalized_subject = normalize_subject(data.subject)
     row.sentiment = data.sentiment
-    if data.note is not None:
+    if "note" in data.model_fields_set:
         row.note = clean_note(data.note)
     return before != (row.subject, row.normalized_subject, row.sentiment, row.note)
 

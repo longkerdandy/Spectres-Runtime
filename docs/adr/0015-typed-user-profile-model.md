@@ -1,8 +1,8 @@
 # ADR 0015: Typed User Profile Model with Multi-Source Updates
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-11-18
-- **Updated**: 2026-11-20
+- **Updated**: 2026-11-27
 - **Deciders**: Project owner + architecture discussion
 - **Amends**: ADR 0013 for Core health ownership, Mi Health synchronization state, and unbinding retention
 

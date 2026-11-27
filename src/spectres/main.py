@@ -21,6 +21,7 @@ from spectres.extensions.loader import load_extensions
 from spectres.extensions.state import ExtensionStateService
 from spectres.logging import TraceIdMiddleware, configure_logging
 from spectres.profile.services import PreferenceService, ProfileService
+from spectres.profile.toolkit import ProfileToolkit
 from spectres.scheduler import register_schedules
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,7 @@ def create_agent_os() -> tuple[AgentOS, list[LoadedExtension], ExtensionStateSer
         guard_extension_workflows(extension, extension_state)
     toolkits = [toolkit for extension in extensions for toolkit in extension.contribution.toolkits]
     workflows: list[Workflow | RemoteWorkflow | WorkflowFactory] = [workflow for extension in extensions for workflow in extension.contribution.workflows]
-    team_leader_agent = create_team_leader_agent(db, extra_tools=toolkits)
+    team_leader_agent = create_team_leader_agent(db, extra_tools=toolkits, profile_toolkit=ProfileToolkit(preferences=preferences))
     authorization = (
         Authorization(
             db=db,
