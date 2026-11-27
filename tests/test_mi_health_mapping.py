@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from spectres.extensions.mi_health.mapping import map_body, map_daily, map_profile, map_sleep, map_workout
-from spectres.health.contracts import SleepSession
+from spectres.health.contracts import SleepSessionUpsert
 
 pytestmark = pytest.mark.unit
 _EPOCH = 1763222400
@@ -37,8 +37,9 @@ def test_profile_retains_only_selected_context_and_goals() -> None:
     )
 
     assert profile.height_cm == Decimal("175")
-    assert profile.birth_year == 1990
     assert profile.activity_goal_minutes == 30
+    assert not hasattr(profile, "birth_year")
+    assert not hasattr(profile, "sex")
     assert not hasattr(profile, "weight")
     assert "synthetic-private-name" not in repr(profile)
     assert "synthetic-account" not in repr(profile)
@@ -55,6 +56,8 @@ def test_daily_partial_merge_preserves_activity_zero_and_unavailable_measurement
     assert activity.stand_count == 0
     assert activity.intensity_minutes == 0
     assert "steps" in activity.model_fields_set
+    assert activity.observed_at == datetime.fromtimestamp(_EPOCH, UTC)
+    assert activity.source_id == f"v1:daily:device-a:steps:{_EPOCH}"
     assert heart.avg_hr_bpm is None and heart.max_hr_bpm == 65
     assert "avg_hr_bpm" in heart.model_fields_set
     assert "steps" not in heart.model_fields_set
@@ -176,6 +179,6 @@ def test_workout_preserves_provider_code_without_inventing_canonical_type() -> N
 def test_contract_rejects_bare_uuid_and_naive_instants() -> None:
     """Source identity is deterministic and all persisted instants carry zones."""
     with pytest.raises(ValidationError, match="deterministic provider key"):
-        SleepSession(source_record_id=str(uuid.uuid4()), started_at=datetime.now(UTC), ended_at=datetime.now(UTC))
+        SleepSessionUpsert(source_record_id=str(uuid.uuid4()), started_at=datetime.now(UTC), ended_at=datetime.now(UTC))
     with pytest.raises(ValidationError, match="timezone-aware"):
-        SleepSession(source_record_id="v1:sleep:sid:sleep:1", started_at=datetime(2026, 1, 1), ended_at=datetime(2026, 1, 2))
+        SleepSessionUpsert(source_record_id="v1:sleep:sid:sleep:1", started_at=datetime(2026, 1, 1), ended_at=datetime(2026, 1, 2))

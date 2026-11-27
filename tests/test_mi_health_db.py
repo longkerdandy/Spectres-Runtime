@@ -35,7 +35,7 @@ from spectres.extensions.mi_health.xiaomi import (
     QrChallenge,
     XiaomiClient,
 )
-from spectres.health.contracts import ProfileSnapshot
+from spectres.health.contracts import HealthContextUpsert
 from spectres.health.ingestion import HealthIngestionService
 from spectres.health.models import HealthProfile
 from tests.support import migrated_extension_session_factory
@@ -188,7 +188,7 @@ async def test_unbind_deletes_only_current_owner_connection_state_and_preserves_
     await _bind(bindings, "alice")
     await _bind(bindings, "bob")
     for user_id, provider in (("alice", "mi_fitness"), ("alice", "other"), ("bob", "mi_fitness")):
-        ingestion.upsert(user_id, provider, ProfileSnapshot(height_cm=Decimal("170")))
+        ingestion.upsert(user_id, provider, HealthContextUpsert(height_cm=Decimal("170")))
     for user_id in ("alice", "bob"):
         revision = checkpoints.mark_started(user_id, "profile")
         checkpoints.complete_window(user_id, "profile", expected_revision=revision, window_end=100, backfill_completed=True, records=[])
@@ -196,9 +196,9 @@ async def test_unbind_deletes_only_current_owner_connection_state_and_preserves_
     bindings.unbind("alice")
 
     with session_factory() as session:
-        assert session.get(HealthProfile, ("alice", "mi_fitness")) is not None
-        assert session.get(HealthProfile, ("alice", "other")) is not None
-        assert session.get(HealthProfile, ("bob", "mi_fitness")) is not None
+        assert session.get(HealthProfile, "alice") is not None
+        assert session.get(HealthProfile, "bob") is not None
+        assert session.scalar(select(func.count()).select_from(HealthProfile)) == 2
         assert session.get(MiHealthSyncCheckpoint, ("alice", "profile")) is None
         assert session.get(MiHealthSyncCheckpoint, ("bob", "profile")) is not None
 
@@ -209,7 +209,7 @@ async def test_unbind_rolls_back_checkpoint_and_binding_on_composite_failure(ser
     ingestion = HealthIngestionService(session_factory)
     checkpoints = MiHealthCheckpointService(session_factory, ingestion=ingestion)
     await _bind(bindings, "alice")
-    ingestion.upsert("alice", "mi_fitness", ProfileSnapshot(height_cm=Decimal("170")))
+    ingestion.upsert("alice", "mi_fitness", HealthContextUpsert(height_cm=Decimal("170")))
     checkpoints.mark_started("alice", "profile")
     original = bindings._checkpoints.delete_owner
 
@@ -223,7 +223,7 @@ async def test_unbind_rolls_back_checkpoint_and_binding_on_composite_failure(ser
 
     assert bindings.status("alice").status == "authenticated"
     with session_factory() as session:
-        assert session.get(HealthProfile, ("alice", "mi_fitness")) is not None
+        assert session.get(HealthProfile, "alice") is not None
         assert session.get(MiHealthSyncCheckpoint, ("alice", "profile")) is not None
 
 
@@ -239,7 +239,7 @@ def test_checkpoint_commit_conflict_and_safe_failure(services: tuple[Any, ...]) 
         expected_revision=revision,
         window_end=100,
         backfill_completed=True,
-        records=[ProfileSnapshot(height_cm=Decimal("170"))],
+        records=[HealthContextUpsert(height_cm=Decimal("170"))],
     )
     with pytest.raises(CheckpointConflictError):
         checkpoints.complete_window(
@@ -248,7 +248,7 @@ def test_checkpoint_commit_conflict_and_safe_failure(services: tuple[Any, ...]) 
             expected_revision=revision,
             window_end=200,
             backfill_completed=True,
-            records=[ProfileSnapshot(height_cm=Decimal("180"))],
+            records=[HealthContextUpsert(height_cm=Decimal("180"))],
         )
     checkpoints.mark_failed("alice", "profile", error_code="provider_unavailable")
 
@@ -258,7 +258,7 @@ def test_checkpoint_commit_conflict_and_safe_failure(services: tuple[Any, ...]) 
     assert state.consecutive_failures == 1
     assert checkpoints.checkpoints("bob") == []
     with session_factory() as session:
-        profile = session.get(HealthProfile, ("alice", "mi_fitness"))
+        profile = session.get(HealthProfile, "alice")
         assert profile is not None and profile.height_cm == Decimal("170")
         assert session.scalar(select(func.count()).select_from(HealthProfile)) == 1
 

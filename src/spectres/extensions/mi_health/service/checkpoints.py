@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from spectres.extensions.mi_health.mapping import PROVIDER
 from spectres.extensions.mi_health.models import MiHealthSyncCheckpoint
-from spectres.health.ingestion import HealthIngestionService, HealthRecord, HealthRepository
+from spectres.health.ingestion import HealthIngestionService, HealthRepository, HealthUpsert
 
 
 class CheckpointConflictError(RuntimeError):
@@ -62,7 +62,7 @@ class MiHealthCheckpointRepository:
         expected_revision: int,
         window_end: int,
         backfill_completed: bool,
-        records: Sequence[HealthRecord],
+        records: Sequence[HealthUpsert],
         health: HealthRepository,
         now: datetime,
     ) -> None:
@@ -131,7 +131,7 @@ class MiHealthCheckpointService:
         expected_revision: int,
         window_end: int,
         backfill_completed: bool,
-        records: Sequence[HealthRecord],
+        records: Sequence[HealthUpsert],
     ) -> None:
         """Commit one provider window together with its Extension-owned checkpoint."""
         with self._session_factory() as session, session.begin():

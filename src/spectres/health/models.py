@@ -14,15 +14,12 @@ class HealthBase(DeclarativeBase):
 
 
 class HealthProfile(HealthBase):
-    """Latest retained profile snapshot for one owner and provider."""
+    """Unified current health context for one owner."""
 
     __tablename__ = "health_profiles"
 
     user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    provider: Mapped[str] = mapped_column(String(32), primary_key=True)
     height_cm: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
-    birth_year: Mapped[int | None] = mapped_column(Integer)
-    sex: Mapped[str | None] = mapped_column(String(16))
     daily_step_goal: Mapped[int | None] = mapped_column(Integer)
     daily_calorie_goal_kcal: Mapped[int | None] = mapped_column(Integer)
     stand_goal: Mapped[int | None] = mapped_column(Integer)
@@ -32,14 +29,21 @@ class HealthProfile(HealthBase):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
+    __table_args__ = (
+        CheckConstraint("height_cm IS NULL OR height_cm > 0", name="ck_health_profiles_height_positive"),
+        CheckConstraint(
+            "daily_step_goal >= 0 AND daily_calorie_goal_kcal >= 0 AND stand_goal >= 0 AND activity_goal_minutes >= 0",
+            name="ck_health_profiles_goals_nonnegative",
+        ),
+    )
+
 
 class HealthDailySummary(HealthBase):
-    """Merged daily metric history for one owner, provider, and local day."""
+    """Canonical daily metric history for one owner and local day."""
 
     __tablename__ = "health_daily_summaries"
 
     user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    provider: Mapped[str] = mapped_column(String(32), primary_key=True)
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     steps: Mapped[int | None] = mapped_column(Integer)
     distance_m: Mapped[int | None] = mapped_column(Integer)
@@ -75,6 +79,18 @@ class HealthDailySummary(HealthBase):
         CheckConstraint(
             "sleep_total_minutes >= 0 AND sleep_deep_minutes >= 0 AND sleep_light_minutes >= 0 AND sleep_rem_minutes >= 0 AND sleep_awake_minutes >= 0",
             name="ck_health_daily_sleep_nonnegative",
+        ),
+        CheckConstraint(
+            "avg_hr_bpm > 0 AND min_hr_bpm > 0 AND max_hr_bpm > 0 AND resting_hr_bpm > 0",
+            name="ck_health_daily_heart_rate_positive",
+        ),
+        CheckConstraint(
+            "avg_spo2_pct > 0 AND avg_spo2_pct <= 100 AND min_spo2_pct > 0 AND min_spo2_pct <= 100 AND max_spo2_pct > 0 AND max_spo2_pct <= 100",
+            name="ck_health_daily_spo2_range",
+        ),
+        CheckConstraint(
+            "sleep_score > 0 AND sleep_avg_hr_bpm > 0 AND sleep_min_hr_bpm > 0 AND sleep_max_hr_bpm > 0 AND sleep_avg_spo2_pct > 0 AND sleep_avg_spo2_pct <= 100",
+            name="ck_health_daily_sleep_measurements_positive",
         ),
     )
 

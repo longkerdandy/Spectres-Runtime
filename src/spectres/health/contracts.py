@@ -11,28 +11,41 @@ JsonObject = dict[str, Any]
 CompositionStatus = Literal["not_reported", "unavailable", "measured"]
 
 
-class HealthContract(BaseModel):
-    """Base contract with provider-owned provenance and selected raw values."""
+class HealthUpsertBase(BaseModel):
+    """Base upsert contract with bounded provider-owned integration details."""
 
     model_config = ConfigDict(frozen=True)
 
     provider_metadata: JsonObject = Field(default_factory=dict)
 
 
-class ProfileSnapshot(HealthContract):
-    """Latest non-sensitive profile context supplied by one provider."""
+class ResolvableHealthUpsert(HealthUpsertBase):
+    """Current or daily values with optional domain ordering for corrections."""
+
+    observed_at: datetime | None = None
+    source_id: str | None = Field(default=None, max_length=1024)
+
+    @field_validator("observed_at")
+    @classmethod
+    def timezone_aware_observation(cls, value: datetime | None) -> datetime | None:
+        """Require an explicit zone whenever domain ordering is supplied."""
+        if value is not None and value.utcoffset() is None:
+            raise ValueError("health observations must be timezone-aware")
+        return value
+
+
+class HealthContextUpsert(ResolvableHealthUpsert):
+    """Current height and activity goals supplied by one provider."""
 
     height_cm: Decimal | None = Field(default=None, gt=0)
-    birth_year: int | None = Field(default=None, ge=1800, le=2200)
-    sex: str | None = Field(default=None, max_length=16)
     daily_step_goal: int | None = Field(default=None, ge=0)
     daily_calorie_goal_kcal: int | None = Field(default=None, ge=0)
     stand_goal: int | None = Field(default=None, ge=0)
     activity_goal_minutes: int | None = Field(default=None, ge=0)
 
 
-class DailySummary(HealthContract):
-    """One provider-local health day with explicit partial-field semantics."""
+class DailySummaryUpsert(ResolvableHealthUpsert):
+    """One provider-local health day with atomic metric-group semantics."""
 
     day: date
     steps: int | None = Field(default=None, ge=0)
@@ -60,8 +73,8 @@ class DailySummary(HealthContract):
     raw_payload: JsonObject = Field(default_factory=dict)
 
 
-class SourcedHealthContract(HealthContract):
-    """Canonical history record keyed by deterministic provider identity."""
+class SourcedHealthUpsert(HealthUpsertBase):
+    """Historical upsert keyed by deterministic provider identity."""
 
     source_record_id: str = Field(min_length=1, max_length=1024)
     source_device_id: str | None = None
@@ -93,7 +106,7 @@ class SourcedHealthContract(HealthContract):
         return value
 
 
-class SleepSession(SourcedHealthContract):
+class SleepSessionUpsert(SourcedHealthUpsert):
     """One raw provider sleep event, retaining unnormalized stage details."""
 
     started_at: datetime
@@ -109,7 +122,7 @@ class SleepSession(SourcedHealthContract):
     max_hr_bpm: int | None = Field(default=None, gt=0, le=32767)
 
 
-class BodyMeasurement(SourcedHealthContract):
+class BodyMeasurementUpsert(SourcedHealthUpsert):
     """One weight measurement with explicitly available composition values."""
 
     measured_at: datetime
@@ -131,7 +144,7 @@ class BodyMeasurement(SourcedHealthContract):
     heart_rate_bpm: int | None = Field(default=None, gt=0, le=32767)
 
 
-class Workout(SourcedHealthContract):
+class WorkoutUpsert(SourcedHealthUpsert):
     """One provider workout summary without tracks or workout-detail payloads."""
 
     activity_type: str | None = Field(default=None, max_length=32)

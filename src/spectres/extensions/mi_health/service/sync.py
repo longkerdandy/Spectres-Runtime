@@ -35,7 +35,7 @@ from spectres.extensions.mi_health.xiaomi import (
     XiaomiClient,
     XiaomiError,
 )
-from spectres.health.ingestion import HealthRecord
+from spectres.health.ingestion import HealthUpsert
 
 logger = logging.getLogger(__name__)
 _BACKFILL_SECONDS = 366 * 86400
@@ -325,7 +325,7 @@ class MiHealthSyncService:
         now = int(self._clock())
         if stream == "profile":
             payload = await self._xiaomi.read_profile(current)
-            records: Sequence[HealthRecord] = [map_profile(payload)]
+            records: Sequence[HealthUpsert] = [map_profile(payload)]
             self._checkpoints.complete_window(
                 user_id,
                 stream,
@@ -434,7 +434,7 @@ async def _all_pages(read: Callable[[str | None], Awaitable[dict[str, Any]]], *,
     raise ProviderUnavailableError("Xiaomi pagination exceeded its page limit")
 
 
-def _map_rows(stream: str, rows: list[dict[str, Any]]) -> Sequence[HealthRecord]:
+def _map_rows(stream: str, rows: list[dict[str, Any]]) -> Sequence[HealthUpsert]:
     if stream in _DAILY_STREAMS:
         return [map_daily(row) for row in rows]
     if stream == "sleep_sessions":

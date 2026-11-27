@@ -2,7 +2,8 @@
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -11,7 +12,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from spectres.db.postgres import get_postgres_db
+from spectres.health.contracts import BodyMeasurementUpsert, HealthContextUpsert
+from spectres.health.ingestion import HealthIngestionService
+from spectres.health.queries import HealthQueryService
 from spectres.profile.models import ProfileBase, ProfileBasic, ProfilePreference
+from spectres.profile.queries import UserProfileQueryService
 from spectres.profile.schemas import BasicProfilePatch, ExplicitPreferenceInput, InferredPreferenceInput, PreferenceCreate, PreferenceUpdate
 from spectres.profile.services import (
     ExplicitConfirmationRequiredError,
@@ -266,3 +271,49 @@ def test_unknown_preference_id_is_not_found_for_every_owner(services: tuple[Prof
     for operation in operations:
         with pytest.raises(PreferenceNotFoundError):
             operation()
+
+
+def test_profile_health_composition_uses_basic_demographics_and_latest_weight(services: tuple[ProfileService, PreferenceService, sessionmaker[Session]]) -> None:
+    """Composed health context has no duplicated demographics or provider payloads."""
+    profiles, _, session_factory = services
+    profiles.update("alice", BasicProfilePatch(birth_date=date(1990, 1, 2), sex="female"))
+    ingestion = HealthIngestionService(session_factory)
+    health = HealthQueryService(session_factory)
+    ingestion.upsert("alice", "mi_fitness", HealthContextUpsert(height_cm=Decimal("170"), daily_step_goal=8000))
+    measured_at = datetime(2026, 11, 20, 8, 0, tzinfo=UTC)
+    for provider, source_id, weight, offset in (
+        ("mi_fitness", "v1:weight:sid:weight:1", Decimal("70"), timedelta()),
+        ("other", "v1:weight:other:weight:2", Decimal("71.25"), timedelta(hours=1)),
+    ):
+        ingestion.upsert(
+            "alice",
+            provider,
+            BodyMeasurementUpsert(
+                source_record_id=source_id,
+                measured_at=measured_at + offset,
+                weight_kg=weight,
+                raw_payload={"synthetic": "private"},
+            ),
+        )
+
+    composed = UserProfileQueryService(profiles=profiles, health=health).health_context("alice")
+
+    assert composed.birth_date == date(1990, 1, 2)
+    assert composed.sex == "female"
+    assert composed.height_cm == Decimal("170")
+    assert composed.daily_step_goal == 8000
+    assert composed.weight_kg == Decimal("71.25")
+    assert composed.weight_measured_at == measured_at + timedelta(hours=1)
+    assert set(composed.model_dump()) == {
+        "birth_date",
+        "sex",
+        "height_cm",
+        "daily_step_goal",
+        "daily_calorie_goal_kcal",
+        "stand_goal",
+        "activity_goal_minutes",
+        "weight_kg",
+        "weight_measured_at",
+    }
+    assert "synthetic" not in repr(composed)
+    assert UserProfileQueryService(profiles=profiles, health=health).health_context("bob").model_dump()["weight_kg"] is None

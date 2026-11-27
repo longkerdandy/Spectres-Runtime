@@ -1,13 +1,13 @@
 # AGENTS.md — Spectres Runtime
 
-> Guidance for coding agents. Last updated: 2026-11-20.
+> Guidance for coding agents. Last updated: 2026-11-27.
 
 ## 1. Project Context
 
 Spectres Runtime is the middle layer of a personal AI assistant: it hosts agents, tools, memory, scheduled work, and extension APIs. The Client and Edge are separate projects.
 
 - **Stack**: Python 3.13, Agno AgentOS, FastAPI, PostgreSQL, Alembic, pydantic-settings, and `uv`.
-- **Implemented**: one Team Leader agent exposed through AG-UI, built-in tools, JWT authentication and authorization, per-user isolation, structured logging, static extension loading with administrator-controlled global enablement, Agno Workflows, native scheduled tasks, and Core-owned typed basic profiles and preferences with self-scoped HTTP APIs. ETF Grid Trading is the reference Extension; Mi Health implements China-region QR account binding, encrypted credential storage, bounded renewal, Profile verification, and owner-triggered Mi Fitness synchronization into Core-owned provider-neutral health tables with current-process per-owner run snapshots and durable stream checkpoints.
+- **Implemented**: one Team Leader agent exposed through AG-UI, built-in tools, JWT authentication and authorization, per-user isolation, structured logging, static extension loading with administrator-controlled global enablement, Agno Workflows, native scheduled tasks, and Core-owned typed basic profiles and preferences with self-scoped HTTP APIs. Core health has one current context per owner, one canonical daily summary per owner/day, provider-keyed historical records, and Profile-facing demographic/health/latest-weight composition. ETF Grid Trading is the reference Extension; Mi Health implements China-region QR account binding, encrypted credential storage, bounded renewal, Profile verification, and owner-triggered Mi Fitness synchronization into Core-owned provider-neutral health tables with current-process per-owner run snapshots and durable stream checkpoints.
 - **Not implemented**: Team/Slave orchestration, long-term memory, knowledge/RAG, tool ACL, Agent Profile/Preference Tools, profile prompt-context injection, judgment-based automation, notification delivery, health recommendations, automated health synchronization, and Edge proxying. Do not describe these as existing behavior.
 - **Source of truth**: [`docs/architecture/system-architecture.md`](docs/architecture/system-architecture.md) describes current behavior and target design; [`docs/adr/`](docs/adr/) records decisions; [`docs/plan/`](docs/plan/) tracks milestones. Root `README.md` is a human-facing project guide, not the coding-agent architecture reference. Update affected documentation when behavior changes.
 
@@ -36,7 +36,7 @@ Spectres Runtime is the middle layer of a personal AI assistant: it hosts agents
 - Keep `toolkit.py`, `api.py`, and `workflows.py` as thin adapters. Put business logic in services and pure domain code in `core/`; `core/` must not import Agno, FastAPI, or SQLAlchemy. Add typed request/response schemas for Extension HTTP contracts.
 - Each Extension's `register()` is its composition root: create one session factory from `ExtensionContext.db.db_engine`, construct the Extension's services, and inject the same instances into every adapter. Do not use process-global database helpers inside Extensions.
 - Extensions share the core PostgreSQL connection pool, use table names prefixed with the extension id, and must not access Agno-managed or other extensions' tables. Provider-neutral personal health data is the exception: providers write through `spectres.health` contracts/services into Core-owned `health_*` tables, never through direct SQL or channel-owned metric tables.
-- Core runs only Core migrations before Extension loading. Each Extension keeps its models and Alembic history together and runs its local migrations through `spectres.db.migration` during registration. Use independent version tables and lock namespaces; never put Extension DDL in Core or migrate Agno/Logto tables.
+- Core runs only Core migrations before Extension loading. Each Extension keeps its models and Alembic history together and runs its local migrations through `spectres.db.migration` during registration. Use independent version tables and lock namespaces; never put Extension DDL in Core or migrate Agno/Logto tables. Core 0005 deliberately rebuilds only current/daily health tables without preserving their rows; the supported development upgrade is a full interactive Runtime reset that also clears Extension checkpoints, not an in-place upgrade with surviving checkpoints.
 - Use snake_case for Python identifiers and UPPER_SNAKE for environment prefixes; use kebab-case under `/api/v1/extensions/`.
 - Extension configuration belongs in the extension's settings fragment, not core `Settings`. Scheduled work must be idempotent. Startup must preserve existing stored Schedule configuration.
 - Use `logging.getLogger(__name__)`; do not configure logging sinks in extensions. Log handled failures and sensitive-operation audit events without secrets.
@@ -79,7 +79,7 @@ Before finishing a code change, run the relevant tests and the standard quality 
 - `src/spectres/config.py` — core typed settings
 - `src/spectres/db/migration.py` and `src/spectres/db/migrations/` — shared Alembic runner and Core-owned schema history
 - `src/spectres/health/` — provider-neutral health contracts, models, ingestion, and owner-scoped queries
-- `src/spectres/profile/` — typed basic/preference models, domain services, and self-scoped HTTP APIs
+- `src/spectres/profile/` — typed basic/preference models, domain services, composed health-context queries, and self-scoped HTTP APIs
 - `src/spectres/extensions/base.py` — extension contract
 - `src/spectres/extensions/loader.py` — in-tree extension discovery and loading
 - `src/spectres/extensions/state.py` — persistent global extension activation

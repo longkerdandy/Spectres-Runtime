@@ -111,8 +111,12 @@ ids and normalization keys; request validation errors do not reflect input value
 The JWT display name synchronized into Agno's User Directory remains identity
 roster data, not the authoritative Runtime Profile.
 
-Agent Profile/Preference Tools, automatic extraction, prompt-context injection,
-health schema unification, and public health query APIs remain future work.
+`UserProfileQueryService.health_context()` composes birth date and sex from
+`profile_basic`, unified height/goals from Core health, and the latest non-deleted
+historical weight. Its typed result excludes provider payloads, source identities,
+and synchronization metadata. Agent Profile/Preference Tools, automatic
+extraction, prompt-context injection, and public health query APIs remain future
+work.
 
 ### 3.5 Mi Health Extension and Core Personal Health
 
@@ -123,12 +127,21 @@ rotation, and a signed Profile connectivity check. Every route derives identity
 from the verified Runtime user and uses the shared global activation guard.
 
 Core owns provider-neutral personal health contracts, models, ingestion, and
-queries under `src/spectres/health/`. Five `health_*` tables store current provider
-profiles, daily history, raw sleep sessions, body measurements, and workout
-summaries. Mi Fitness is the first adapter and supplies the server-assigned
-`mi_fitness` provider id; Core never imports Xiaomi code. History upserts use
-deterministic source identities, daily streams merge partial metrics, and ordinary
-queries exclude provider tombstones without merging providers.
+queries under `src/spectres/health/`. Five `health_*` tables store one unified
+current context per owner, one canonical daily summary per owner/day, raw sleep
+sessions, body measurements, and workout summaries. Basic Profile exclusively
+owns birth date and sex; current weight is an owner-wide latest-history query
+with stable provider/source tie-breakers rather than a duplicated current field.
+
+Mi Fitness is the first adapter and supplies the server-assigned `mi_fitness`
+provider id; Core never imports Xiaomi code. Current fields update independently,
+while activity, heart-rate, SpO2, and sleep reports replace their complete metric
+group without touching unrelated groups or summing reports. Comparable domain
+timestamps and stable provider/source ties make corrections deterministic.
+Cross-provider reports without comparable ordering preserve the canonical group,
+retain their namespaced provider/raw contribution, and count an unresolved
+conflict. History upserts retain deterministic source identities, and ordinary
+queries exclude provider tombstones.
 
 `POST /api/v1/extensions/mi-health/sync` creates a current-process owner-scoped
 run snapshot and returns `202` before bounded backfill or overlapping incremental
@@ -262,7 +275,12 @@ and scope details.
   PostgreSQL advisory locks. Startup never autogenerates, downgrades, or repairs
   data; Agno and Logto schemas stay outside Runtime migrations.
 - SQLAlchemy models describe current ORM shape. Reviewed module-local Alembic
-  revisions are the authoritative schema history and preserve existing rows.
+  revisions are the authoritative schema history. Core 0005 is an explicit
+  development-only exception to row preservation: it drops/recreates only
+  `health_profiles` and `health_daily_summaries` without copying old rows. The
+  supported development upgrade is the interactive full Runtime database reset,
+  which also clears Mi Health checkpoints before fresh bounded backfill; an
+  in-place 0005 upgrade with surviving checkpoints is unsupported.
 
 | Table | Ownership | Purpose and write contract |
 |-------|-----------|----------------------------|
@@ -276,8 +294,8 @@ and scope details.
 | `mi_health_sync_checkpoints` | Private Extension | Safe per-stream checkpoints with revisions and no provider page cursors; deleted on confirmed unbind |
 | `profile_basic` | Private Core | One current manually written basic row per owner; partial updates preserve omitted fields |
 | `profile_preferences` | Private Core | Independent current likes/dislikes keyed by owner/category/normalized subject through `PreferenceService` |
-| `health_profiles` | Private Core | Latest snapshot per `(user_id, provider)` with selected context and goals |
-| `health_daily_summaries` | Private Core | Correctable history per `(user_id, provider, day)` with partial metric merges |
+| `health_profiles` | Private Core | One unified current height/goals context per `user_id`; no demographic or current-weight duplication |
+| `health_daily_summaries` | Private Core | One canonical row per `(user_id, day)` with atomic metric-group corrections and no cross-report summation |
 | `health_sleep_sessions` | Private Core | Raw sleep events keyed by deterministic provider identity; tombstoned history |
 | `health_body_measurements` | Private Core | Weight/composition history with explicit availability and Numeric values |
 | `health_workouts` | Private Core | Workout summaries without tracks or unverified canonical activity mappings |

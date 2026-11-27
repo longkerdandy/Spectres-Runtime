@@ -1,11 +1,11 @@
 """Pure Xiaomi Mi Fitness to canonical Core health mapping."""
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from spectres.health.contracts import BodyMeasurement, DailySummary, ProfileSnapshot, SleepSession, Workout
+from spectres.health.contracts import BodyMeasurementUpsert, DailySummaryUpsert, HealthContextUpsert, SleepSessionUpsert, WorkoutUpsert
 
 PROVIDER = "mi_fitness"
 _COMPOSITION_FIELDS = {
@@ -27,32 +27,27 @@ class MiFitnessMappingError(ValueError):
     """A provider record lacks required validated canonical semantics."""
 
 
-def map_profile(payload: dict[str, Any]) -> ProfileSnapshot:
-    """Map only retained profile context and goals, excluding identity fields."""
+def map_profile(payload: dict[str, Any]) -> HealthContextUpsert:
+    """Map height and goals while excluding demographics and account identity."""
     values: dict[str, Any] = {}
     _assign(values, "height_cm", payload, "height", _positive_decimal)
-    _assign(values, "birth_year", payload, "birth_year", _birth_year)
-    if "birth" in payload and "birth_year" not in values:
-        values["birth_year"] = _birth_year(payload["birth"])
     _assign(values, "daily_step_goal", payload, "daily_step_goal", _nonnegative_int)
     _assign(values, "daily_calorie_goal_kcal", payload, "daily_cal_goal", _nonnegative_int)
     _assign(values, "stand_goal", payload, "stand_goal", _nonnegative_int)
-    sex = payload.get("sex")
-    if sex in {"male", "female", "other"}:
-        values["sex"] = sex
     goals = payload.get("regular_goal_list")
     if isinstance(goals, list):
         for goal in goals:
             if isinstance(goal, dict) and goal.get("field") == 4 and "value" in goal:
                 values["activity_goal_minutes"] = _nonnegative_int(goal["value"])
-    return ProfileSnapshot(**values, provider_metadata={"source": "profile"})
+    return HealthContextUpsert(**values, provider_metadata={"source": "profile"})
 
 
-def map_daily(row: dict[str, Any]) -> DailySummary:
+def map_daily(row: dict[str, Any]) -> DailySummaryUpsert:
     """Map one selected daily metric while retaining partial-merge semantics."""
     key = _required_text(row.get("key"), "daily metric key")
     value = _value(row)
-    day = _day(row.get("time"))
+    source_epoch = _integer(row.get("time"), "daily source epoch")
+    day = _epoch(source_epoch).date()
     values: dict[str, Any] = {}
     if key == "steps":
         _assign(values, "steps", value, "steps", _nonnegative_int)
@@ -99,10 +94,18 @@ def map_daily(row: dict[str, Any]) -> DailySummary:
             "zone_offset": row.get("zone_offset"),
         }
     }
-    return DailySummary(day=day, **values, provider_metadata=metadata, raw_payload={key: value})
+    source_id = f"v1:daily:{_optional_text(row.get('sid')) or 'unknown'}:{key}:{source_epoch}"
+    return DailySummaryUpsert(
+        day=day,
+        **values,
+        observed_at=_epoch(source_epoch),
+        source_id=source_id,
+        provider_metadata=metadata,
+        raw_payload={key: value},
+    )
 
 
-def map_sleep(row: dict[str, Any]) -> SleepSession:
+def map_sleep(row: dict[str, Any]) -> SleepSessionUpsert:
     """Map one raw sleep event without normalizing provider stage codes."""
     value = _value(row)
     start = _epoch(value.get("bedtime") or value.get("device_bedtime") or value.get("bed_timestamp"))
@@ -119,7 +122,7 @@ def map_sleep(row: dict[str, Any]) -> SleepSession:
     _assign_any(values, "avg_hr_bpm", value, ("avg_hr", "avg_hrm"), _positive_int)
     _assign_any(values, "min_hr_bpm", value, ("min_hr", "min_hrm"), _positive_int)
     _assign_any(values, "max_hr_bpm", value, ("max_hr", "max_hrm"), _positive_int)
-    return SleepSession(
+    return SleepSessionUpsert(
         source_record_id=_source_id("sleep", row, source_epoch),
         source_device_id=_optional_text(row.get("sid")),
         started_at=start,
@@ -134,7 +137,7 @@ def map_sleep(row: dict[str, Any]) -> SleepSession:
     )
 
 
-def map_body(row: dict[str, Any]) -> BodyMeasurement:
+def map_body(row: dict[str, Any]) -> BodyMeasurementUpsert:
     """Map weight and explicitly distinguish unavailable body composition."""
     value = _value(row)
     measured_at = _epoch(value.get("time") or row.get("time"))
@@ -153,7 +156,7 @@ def map_body(row: dict[str, Any]) -> BodyMeasurement:
         composition["heart_rate_bpm"] = _positive_int(value["bpm"])
     measured = any(item is not None for item in composition.values())
     status: Any = "not_reported" if not supplied else "measured" if measured else "unavailable"
-    return BodyMeasurement(
+    return BodyMeasurementUpsert(
         source_record_id=_source_id("weight", row, source_epoch),
         source_device_id=_optional_text(row.get("sid")),
         measured_at=measured_at,
@@ -170,7 +173,7 @@ def map_body(row: dict[str, Any]) -> BodyMeasurement:
     )
 
 
-def map_workout(row: dict[str, Any]) -> Workout:
+def map_workout(row: dict[str, Any]) -> WorkoutUpsert:
     """Map a workout summary while preserving its unverified activity code."""
     value = _value(row)
     start_epoch = _integer(value.get("start_time") or row.get("time"), "workout start")
@@ -181,7 +184,7 @@ def map_workout(row: dict[str, Any]) -> Workout:
     if ended_at is None and end_value is None and duration is not None:
         ended_at = _epoch(start_epoch + duration)
     code = value.get("sport_type") or row.get("category") or row.get("key")
-    return Workout(
+    return WorkoutUpsert(
         source_record_id=_source_id("workout", row, source_epoch),
         source_device_id=_optional_text(row.get("sid")),
         activity_type=None,
@@ -256,25 +259,12 @@ def _offset(row: dict[str, Any], value: dict[str, Any]) -> int | None:
     return None
 
 
-def _day(value: Any) -> date:
-    return _epoch(value).date()
-
-
 def _epoch(value: Any) -> datetime:
     return datetime.fromtimestamp(_integer(value, "epoch"), UTC)
 
 
 def _optional_epoch(value: Any) -> datetime | None:
     return _epoch(value) if value is not None else None
-
-
-def _birth_year(value: Any) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, str) and len(value) >= 4 and value[:4].isdigit():
-        return int(value[:4])
-    year = _integer(value, "birth year")
-    return year if 1800 <= year <= 2200 else None
 
 
 def _assign(values: dict[str, Any], target: str, source: dict[str, Any], key: str, mapper: Any) -> None:
