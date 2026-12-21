@@ -14,6 +14,8 @@ down_revision: str | None = "0002_personal_health"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+__all__ = ["branch_labels", "depends_on", "down_revision", "revision"]
+
 
 def upgrade() -> None:
     """Drop reproducible synchronization progress while retaining health history."""

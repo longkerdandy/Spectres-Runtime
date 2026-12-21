@@ -15,6 +15,8 @@ down_revision: str | None = "0001_mi_health_baseline"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+__all__ = ["branch_labels", "depends_on", "down_revision", "revision"]
+
 
 def upgrade() -> None:
     """Create or adopt the Extension-owned run table and concurrency invariant."""

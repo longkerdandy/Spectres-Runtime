@@ -16,6 +16,8 @@ down_revision: str | None = "0001_runtime_state"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+__all__ = ["branch_labels", "depends_on", "down_revision", "revision"]
+
 
 def _identity() -> list[sa.Column[Any]]:
     return [

@@ -15,6 +15,8 @@ down_revision: str | None = "0004_typed_user_profile"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+__all__ = ["branch_labels", "depends_on", "down_revision", "revision"]
+
 
 def upgrade() -> None:
     """Discard only legacy current/daily rows and recreate their target schemas."""

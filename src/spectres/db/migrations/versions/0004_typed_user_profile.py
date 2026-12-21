@@ -15,6 +15,8 @@ down_revision: str | None = "0003_core_checkpoint_cleanup"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+__all__ = ["branch_labels", "depends_on", "down_revision", "revision"]
+
 
 def upgrade() -> None:
     """Create only the two closed Core UserProfile schemas."""
