@@ -136,7 +136,7 @@ def test_cors_preflight_rejects_unlisted_origin(test_client: TestClient) -> None
             "Access-Control-Request-Method": "POST",
         },
     )
-    assert response.status_code == 200
+    assert response.status_code == 400
     assert response.headers.get("access-control-allow-origin") != "http://evil.example.com"
 
 
