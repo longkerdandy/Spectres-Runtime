@@ -19,7 +19,10 @@ from spectres.extensions.activation import guard_extension_toolkit, guard_extens
 from spectres.extensions.base import LoadedExtension
 from spectres.extensions.loader import load_extensions
 from spectres.extensions.state import ExtensionStateService
+from spectres.health.queries import HealthQueryService
+from spectres.health.toolkit import HealthToolkit
 from spectres.logging import TraceIdMiddleware, configure_logging
+from spectres.profile.queries import UserProfileQueryService
 from spectres.profile.services import PreferenceService, ProfileService
 from spectres.profile.toolkit import ProfileToolkit
 from spectres.scheduler import register_schedules
@@ -56,6 +59,8 @@ def create_agent_os() -> tuple[AgentOS, list[LoadedExtension], ExtensionStateSer
     core_session_factory = sessionmaker(bind=db.db_engine)
     profiles = ProfileService(core_session_factory)
     preferences = PreferenceService(core_session_factory)
+    health = HealthQueryService(core_session_factory)
+    profile_queries = UserProfileQueryService(profiles=profiles, health=health)
     extensions = load_extensions(settings, db)
     extension_state = ExtensionStateService(db, [extension.id for extension in extensions])
     extension_state.initialize()
@@ -65,7 +70,12 @@ def create_agent_os() -> tuple[AgentOS, list[LoadedExtension], ExtensionStateSer
         guard_extension_workflows(extension, extension_state)
     toolkits = [toolkit for extension in extensions for toolkit in extension.contribution.toolkits]
     workflows: list[Workflow | RemoteWorkflow | WorkflowFactory] = [workflow for extension in extensions for workflow in extension.contribution.workflows]
-    team_leader_agent = create_team_leader_agent(db, extra_tools=toolkits, profile_toolkit=ProfileToolkit(preferences=preferences))
+    team_leader_agent = create_team_leader_agent(
+        db,
+        extra_tools=toolkits,
+        profile_toolkit=ProfileToolkit(preferences=preferences),
+        health_toolkit=HealthToolkit(health=health, profile_queries=profile_queries),
+    )
     authorization = (
         Authorization(
             db=db,
@@ -81,7 +91,7 @@ def create_agent_os() -> tuple[AgentOS, list[LoadedExtension], ExtensionStateSer
     )
     base_app = FastAPI()
     base_app.add_middleware(UserProfileSyncMiddleware)
-    base_app.include_router(create_api_router(extension_state, extensions, profiles=profiles, preferences=preferences))
+    base_app.include_router(create_api_router(extension_state, extensions, profiles=profiles, preferences=preferences, health=health, profile_queries=profile_queries))
     return (
         AgentOS(
             name="Spectres Runtime",

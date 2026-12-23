@@ -1,13 +1,13 @@
 # AGENTS.md — Spectres Runtime
 
-> Guidance for coding agents. Last updated: 2026-11-27.
+> Guidance for coding agents. Last updated: 2026-12-22.
 
 ## 1. Project Context
 
 Spectres Runtime is the middle layer of a personal AI assistant: it hosts agents, tools, memory, scheduled work, and extension APIs. The Client and Edge are separate projects.
 
 - **Stack**: Python 3.13, Agno AgentOS, FastAPI, PostgreSQL, Alembic, pydantic-settings, and `uv`.
-- **Implemented**: one Team Leader agent exposed through AG-UI, built-in tools, JWT authentication and authorization, per-user isolation, structured logging, static extension loading with administrator-controlled global enablement, Agno Workflows, native scheduled tasks, and Core-owned typed basic profiles and preferences with self-scoped HTTP APIs. The Team Leader has four owner-scoped preference Tools for bounded search, explicit create/update/delete, and bounded inference through the shared PreferenceService; Agents cannot write basic information or health data. Core health has one current context per owner, one canonical daily summary per owner/day, provider-keyed historical records, and Profile-facing demographic/health/latest-weight composition. ETF Grid Trading is the reference Extension; Mi Health implements China-region QR account binding, encrypted credential storage, bounded renewal, Profile verification, and owner-triggered Mi Fitness synchronization into Core-owned provider-neutral health tables with current-process per-owner run snapshots and durable stream checkpoints.
+- **Implemented**: one Team Leader agent exposed through AG-UI, built-in tools, JWT authentication and authorization, per-user isolation, structured logging, static extension loading with administrator-controlled global enablement, Agno Workflows, native scheduled tasks, and Core-owned typed basic profiles and preferences with self-scoped HTTP APIs. The Team Leader has four owner-scoped preference Tools for bounded search, explicit create/update/delete, and bounded inference through the shared PreferenceService; Agents cannot write basic information or health data. Core health has one current context per owner, one canonical daily summary per owner/day, provider-keyed historical records, and Profile-facing demographic/health/latest-weight composition. Five owner-scoped Core HTTP read APIs and five read-only Team Leader health Tools expose safe composed context and bounded daily/body/sleep/workout history without Provider calls or Mi Health activation dependencies. ETF Grid Trading is the reference Extension; Mi Health implements China-region QR account binding, encrypted credential storage, bounded renewal, Profile verification, and owner-triggered Mi Fitness synchronization into Core-owned provider-neutral health tables with current-process per-owner run snapshots and durable stream checkpoints.
 - **Not implemented**: Team/Slave orchestration, long-term memory, knowledge/RAG, tool ACL, profile prompt-context injection, automatic preference extraction or background learning, judgment-based automation, notification delivery, health recommendations, automated health synchronization, and Edge proxying. Do not describe these as existing behavior.
 - **Source of truth**: [`docs/architecture/system-architecture.md`](docs/architecture/system-architecture.md) describes current behavior and target design; [`docs/adr/`](docs/adr/) records decisions; [`docs/plan/`](docs/plan/) tracks milestones. Root `README.md` is a human-facing project guide, not the coding-agent architecture reference. Update affected documentation when behavior changes.
 
@@ -78,7 +78,7 @@ Before finishing a code change, run the relevant tests and the standard quality 
 - `src/spectres/main.py` — AgentOS assembly, authentication, AG-UI, extension mounting
 - `src/spectres/config.py` — core typed settings
 - `src/spectres/db/migration.py` and `src/spectres/db/migrations/` — shared Alembic runner and Core-owned schema history
-- `src/spectres/health/` — provider-neutral health contracts, models, ingestion, and owner-scoped queries
+- `src/spectres/health/` — provider-neutral health contracts, models, ingestion, safe owner-scoped queries, HTTP reads, and read-only Agent Tools
 - `src/spectres/profile/` — typed basic/preference models, domain services, composed health-context queries, self-scoped HTTP APIs, and owner-scoped Agent preference Tools
 - `src/spectres/extensions/base.py` — extension contract
 - `src/spectres/extensions/loader.py` — in-tree extension discovery and loading

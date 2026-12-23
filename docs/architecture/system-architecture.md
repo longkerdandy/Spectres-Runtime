@@ -2,7 +2,7 @@
 
 > Current implementation contracts and accepted Extension and Edge target designs
 > for coding agents. Current behavior and future design are labeled separately.
-> Last updated: 2026-11-27.
+> Last updated: 2026-12-22.
 
 ## 1. System Boundaries
 
@@ -59,6 +59,10 @@ calling Logto per request.
   current owner's preferences, applying explicit statements, deleting explicit
   preferences, and recording bounded inferences. It derives ownership from
   verified `RunContext.user_id` and shares `PreferenceService` with the HTTP API.
+- The Core Health Toolkit adds five read-only operations for composed current
+  context, daily summaries, body measurements, sleep sessions, and workouts.
+  It shares the HTTP query services, caps history pages at 100 items, and never
+  calls a Provider or mutates Profile, preference, or health state.
 
 ### 3.2 Built-in Extensions
 
@@ -124,8 +128,8 @@ writes may create, correct, reverse, or delete one owner-matched entry; inferred
 writes may only create a missing entry or merge concise same-sentiment context.
 The service rejects inferred reversals, and no Agent Tool writes basic
 information, health data, arbitrary attributes, or generic learning records.
-Automatic extraction, background learning, prompt-context injection, and public
-health query APIs remain future work.
+Automatic extraction, background learning, prompt-context injection, and Profile
+or health writes through Agent Tools remain future work.
 
 ### 3.5 Mi Health Extension and Core Personal Health
 
@@ -152,6 +156,18 @@ retain their namespaced provider/raw contribution, and count an unresolved
 conflict. History upserts retain deterministic source identities, and ordinary
 queries exclude provider tombstones.
 
+`GET /api/v1/health/context` composes Basic Profile demographics, current health
+context, and latest non-deleted weight. Four additional Core routes under
+`/api/v1/health` read bounded daily-summary, body-measurement, sleep-session, and
+workout pages with inclusive filters, stable reverse-chronological ordering,
+totals, and limit/offset pagination. `HealthQueryService` converts canonical rows
+into allowlisted contracts before either HTTP or Agent adapters receive them;
+responses exclude owner ids, Provider/source identities, raw payloads, metadata,
+tombstones, and synchronization timestamps. Missing measurements remain null and
+genuine zero activity remains zero. These Core reads use only verified ownership,
+remain self-scoped for administrators, and are independent of Mi Health binding,
+activation, and Provider availability. They perform no mutation or Provider call.
+
 `POST /api/v1/extensions/mi-health/sync` creates a current-process owner-scoped
 run snapshot and returns `202` before bounded backfill or overlapping incremental
 synchronization continues in a Runtime background task. One per-owner
@@ -176,7 +192,8 @@ preserves all data. Run and sync responses expose counts and safe state, never r
 health payloads or owner identifiers.
 
 The Extension contributes one REST router and no Agent tools, Workflows, or
-Schedules. Health recommendations, dense time series, non-China regions,
+Schedules; the separate Core Health Toolkit only reads Core-owned data. Health
+writes and recommendations, trend analysis, dense time series, non-China regions,
 password/SMS login, and automated scheduled synchronization remain unimplemented.
 
 ### 3.6 Workflows and Scheduled Tasks
@@ -333,7 +350,7 @@ PostgreSQL adapter
 → Extension-state reconciliation
 → system-Schedule registration
 → Toolkit and Workflow activation guards
-→ Team Leader with built-in + Extension tools
+→ Team Leader with built-in + Core Profile/Health + Extension tools
 → AgentOS with AG-UI, JWT/RBAC, isolation, Workflows, and scheduler
 → core and Extension REST routers
 ```
@@ -421,9 +438,9 @@ Runtime capabilities, and Runtime outage must not inherently stop Edge sync.
 - Team/Slave orchestration or another user-facing Master Agent.
 - Long-term memory, knowledge/RAG, per-agent tool ACL, judgment-based automation,
   notifications, and cross-Schedule dependencies.
-- Health recommendations, dense health time series, automated health sync, Mi
-  Health Agent tools, Workflows, Schedules, non-China regions, and password/SMS
-  login.
+- Health writes and recommendations, deterministic trend summaries, dense health
+  time series, automated health sync, Mi Health binding/synchronization Agent
+  tools, Workflows, Schedules, non-China regions, and password/SMS login.
 - Runtime-to-Edge proxying, Edge event handling, or a generic Edge control plane.
 - Module Federation Edge UI remotes and independent Edge UI releases.
 - Cloud Gateway deployment tooling and production public exposure.

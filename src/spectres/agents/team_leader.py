@@ -7,6 +7,7 @@ from agno.models.openai.like import OpenAILike
 from agno.tools.toolkit import Toolkit
 
 from spectres.config import settings
+from spectres.health.toolkit import HealthToolkit
 from spectres.profile.toolkit import ProfileToolkit
 from spectres.tools.builtin import get_builtin_tools
 
@@ -36,6 +37,7 @@ def create_team_leader_agent(
     db: PostgresDb,
     extra_tools: list[Toolkit] | None = None,
     profile_toolkit: ProfileToolkit | None = None,
+    health_toolkit: HealthToolkit | None = None,
 ) -> Agent:
     """Create and return the Team Leader Agent.
 
@@ -44,6 +46,7 @@ def create_team_leader_agent(
         extra_tools: Extension toolkits appended after the built-in and Profile tools
             (loaded via ``spectres.extensions.loader``).
         profile_toolkit: Shared owner-scoped preference Tools from Core composition.
+        health_toolkit: Shared owner-scoped read-only health Tools from Core composition.
 
     Returns:
         Configured Agno Agent instance.
@@ -53,7 +56,12 @@ def create_team_leader_agent(
         name="Team Leader Agent",
         model=_create_model(),
         db=db,
-        tools=[*get_builtin_tools(), *([profile_toolkit] if profile_toolkit is not None else []), *(extra_tools or [])],
+        tools=[
+            *get_builtin_tools(),
+            *([profile_toolkit] if profile_toolkit is not None else []),
+            *([health_toolkit] if health_toolkit is not None else []),
+            *(extra_tools or []),
+        ],
         instructions=[
             "You are the Team Leader Agent for Spectres Runtime.",
             "Answer user questions using the available tools when needed.",
@@ -68,6 +76,12 @@ def create_team_leader_agent(
             + "Keep rationale concise. If inference conflicts with existing sentiment, make no change and ask for explicit confirmation.",
             "Never persist suggested names, birth dates, weight, health goals, arbitrary attributes, or raw transcripts. No Agent Tool may write "
             + "basic information or health data. Do not use Shell, SQL, Agno learning APIs, or Extensions to bypass Profile domain rules.",
+            "Health Tools are read-only and query stored data on demand. Query the smallest relevant context or history Tool before claiming knowledge "
+            + "of stored health values or trends, and state the actual date coverage of the returned records.",
+            "Distinguish no health records from null metrics and genuine zero activity; never invent missing values. Do not sum overlapping records " + "or invent cross-Provider deduplication.",
+            "Describe only what returned health data supports, without medical diagnosis or precise treatment or nutrition prescriptions. If the "
+            + "requested range exceeds returned coverage, explain that another page is needed rather than treating the first page as complete.",
+            "Keep health data out of preference notes and never use Profile preference mutation Tools to store health values.",
             "Extension tools (e.g. etf_grid) never raise: they return a JSON envelope — "
             '{"ok": true, "data": ...} on success, {"ok": false, "error": {"type", "message", "trace_id", "hint"}} on failure.',
             'When a tool returns "ok": false, follow error.hint: use the shell tool to grep the Runtime log '

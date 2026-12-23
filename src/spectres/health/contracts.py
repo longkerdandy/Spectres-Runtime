@@ -158,3 +158,116 @@ class WorkoutUpsert(SourcedHealthUpsert):
     steps: int | None = Field(default=None, ge=0)
     avg_hr_bpm: int | None = Field(default=None, gt=0, le=32767)
     max_hr_bpm: int | None = Field(default=None, gt=0, le=32767)
+
+
+class HealthRead(BaseModel):
+    """Allowlisted health values converted directly from canonical rows."""
+
+    model_config = ConfigDict(from_attributes=True, frozen=True)
+
+
+class HealthContext(HealthRead):
+    """Current health-owned context without provider integration details."""
+
+    height_cm: Decimal | None = None
+    daily_step_goal: int | None = None
+    daily_calorie_goal_kcal: int | None = None
+    stand_goal: int | None = None
+    activity_goal_minutes: int | None = None
+
+
+class DailySummary(HealthRead):
+    """One canonical health day with missing values kept distinct from zero."""
+
+    day: date
+    steps: int | None = None
+    distance_m: int | None = None
+    active_calories_kcal: int | None = None
+    stand_count: int | None = None
+    intensity_minutes: int | None = None
+    avg_hr_bpm: int | None = None
+    min_hr_bpm: int | None = None
+    max_hr_bpm: int | None = None
+    resting_hr_bpm: int | None = None
+    avg_spo2_pct: int | None = None
+    min_spo2_pct: int | None = None
+    max_spo2_pct: int | None = None
+    sleep_total_minutes: int | None = None
+    sleep_deep_minutes: int | None = None
+    sleep_light_minutes: int | None = None
+    sleep_rem_minutes: int | None = None
+    sleep_awake_minutes: int | None = None
+    sleep_score: int | None = None
+    sleep_avg_hr_bpm: int | None = None
+    sleep_min_hr_bpm: int | None = None
+    sleep_max_hr_bpm: int | None = None
+    sleep_avg_spo2_pct: int | None = None
+
+
+class BodyMeasurement(HealthRead):
+    """One weight and body-composition measurement."""
+
+    measured_at: datetime
+    weight_kg: Decimal
+    bmi: Decimal | None = None
+    composition_status: CompositionStatus
+    body_fat_rate: Decimal | None = None
+    fat_mass_kg: Decimal | None = None
+    muscle_mass_kg: Decimal | None = None
+    muscle_rate: Decimal | None = None
+    skeletal_muscle_mass_kg: Decimal | None = None
+    body_moisture_mass_kg: Decimal | None = None
+    moisture_rate: Decimal | None = None
+    bone_mass_kg: Decimal | None = None
+    protein_mass_kg: Decimal | None = None
+    protein_rate: Decimal | None = None
+    basal_metabolism_kcal: int | None = None
+    visceral_fat: Decimal | None = None
+    heart_rate_bpm: int | None = None
+    timezone_name: str | None = None
+    utc_offset_seconds: int | None = None
+
+
+class SleepSession(HealthRead):
+    """One sleep event without source identifiers or raw payloads."""
+
+    started_at: datetime
+    ended_at: datetime
+    duration_minutes: int | None = None
+    deep_minutes: int | None = None
+    light_minutes: int | None = None
+    rem_minutes: int | None = None
+    awake_minutes: int | None = None
+    awake_count: int | None = None
+    avg_hr_bpm: int | None = None
+    min_hr_bpm: int | None = None
+    max_hr_bpm: int | None = None
+    timezone_name: str | None = None
+    utc_offset_seconds: int | None = None
+
+
+class WorkoutSummary(HealthRead):
+    """One workout summary without tracks or provider internals."""
+
+    activity_type: str | None = None
+    provider_activity_code: str | None = None
+    started_at: datetime
+    ended_at: datetime | None = None
+    duration_seconds: int | None = None
+    distance_m: int | None = None
+    active_calories_kcal: int | None = None
+    total_calories_kcal: int | None = None
+    steps: int | None = None
+    avg_hr_bpm: int | None = None
+    max_hr_bpm: int | None = None
+    timezone_name: str | None = None
+    utc_offset_seconds: int | None = None
+
+
+class HealthPage[HealthItem](BaseModel):
+    """One bounded, deterministic health-history page."""
+
+    items: list[HealthItem]
+    total: int
+    limit: int
+    offset: int

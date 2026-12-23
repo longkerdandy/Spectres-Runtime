@@ -7,7 +7,10 @@ from pydantic import BaseModel
 
 from spectres.extensions.base import LoadedExtension
 from spectres.extensions.state import ExtensionState, ExtensionStateService
+from spectres.health.api import create_router as create_health_router
+from spectres.health.queries import HealthQueryService
 from spectres.profile.api import create_router as create_profile_router
+from spectres.profile.queries import UserProfileQueryService
 from spectres.profile.services import PreferenceService, ProfileService
 
 
@@ -57,10 +60,13 @@ def create_api_router(
     *,
     profiles: ProfileService,
     preferences: PreferenceService,
+    health: HealthQueryService,
+    profile_queries: UserProfileQueryService,
 ) -> APIRouter:
-    """Assemble Core Profile and built-in Extension activation APIs."""
+    """Assemble Core Profile, health, and built-in Extension activation APIs."""
     router = APIRouter(prefix="/api/v1")
     router.include_router(create_profile_router(profiles=profiles, preferences=preferences))
+    router.include_router(create_health_router(health=health, profile_queries=profile_queries))
 
     @router.get("/extensions")
     def list_extensions() -> ExtensionCatalogResponse:

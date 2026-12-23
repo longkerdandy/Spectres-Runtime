@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from spectres.db.postgres import get_postgres_db
 from spectres.health.contracts import BodyMeasurementUpsert, DailySummaryUpsert, HealthContextUpsert, SleepSessionUpsert, WorkoutUpsert
 from spectres.health.ingestion import HealthIngestionService
-from spectres.health.models import HealthBase, HealthSleepSession, HealthWorkout
+from spectres.health.models import HealthBase, HealthDailySummary, HealthProfile, HealthSleepSession, HealthWorkout
 from spectres.health.queries import HealthQueryService
 
 pytestmark = [pytest.mark.integration, pytest.mark.db]
@@ -85,7 +85,7 @@ def test_migration_creates_exactly_five_channel_independent_health_tables(servic
 
 def test_context_and_daily_group_updates_are_owner_scoped(services: tuple[HealthIngestionService, HealthQueryService, sessionmaker[Session]]) -> None:
     """Partial current and whole-group daily writes preserve unrelated values and owners."""
-    ingestion, queries, _ = services
+    ingestion, queries, session_factory = services
     ingestion.upsert("alice", "mi_fitness", HealthContextUpsert(height_cm=Decimal("175.00")))
     ingestion.upsert("alice", "mi_fitness", HealthContextUpsert(daily_step_goal=8000))
     ingestion.upsert("alice", "other", HealthContextUpsert(height_cm=Decimal("160.00")))
@@ -117,15 +117,18 @@ def test_context_and_daily_group_updates_are_owner_scoped(services: tuple[Health
     )
     ingestion.upsert("bob", "mi_fitness", DailySummaryUpsert(day=day, steps=9000))
 
-    merged = queries.daily_summaries("alice")[0]
+    merged = queries.daily_summaries("alice").items[0]
     assert merged.steps == 0
     assert merged.distance_m == 0
     assert merged.avg_hr_bpm is None
     assert merged.max_hr_bpm == 150
-    assert set(merged.raw_payload) == {"providers"}
-    assert set(merged.raw_payload["providers"]["mi_fitness"]) == {"steps", "heart_rate"}
-    assert set(merged.provider_metadata["providers"]["mi_fitness"]) == {"heart_rate"}
-    assert queries.daily_summaries("bob")[0].steps == 9000
+    with session_factory() as session:
+        stored = session.get(HealthDailySummary, ("alice", day))
+        assert stored is not None
+        assert set(stored.raw_payload) == {"providers"}
+        assert set(stored.raw_payload["providers"]["mi_fitness"]) == {"steps", "heart_rate"}
+        assert set(stored.provider_metadata["providers"]["mi_fitness"]) == {"heart_rate"}
+    assert queries.daily_summaries("bob").items[0].steps == 9000
 
 
 def test_history_corrections_preserve_identity_creation_and_tombstones(services: tuple[HealthIngestionService, HealthQueryService, sessionmaker[Session]]) -> None:
@@ -147,9 +150,9 @@ def test_history_corrections_preserve_identity_creation_and_tombstones(services:
         assert session.scalar(select(func.count()).select_from(HealthSleepSession)) == 1
 
     ingestion.upsert("alice", "mi_fitness", _sleep(deleted=True, duration=420))
-    assert queries.sleep_sessions("alice") == []
+    assert queries.sleep_sessions("alice").items == []
     ingestion.upsert("alice", "mi_fitness", _workout(deleted=True))
-    assert queries.workouts("alice") == []
+    assert queries.workouts("alice").items == []
 
 
 def test_body_numeric_roundtrip_and_latest_query_crosses_providers(services: tuple[HealthIngestionService, HealthQueryService, sessionmaker[Session]]) -> None:
@@ -161,16 +164,16 @@ def test_body_numeric_roundtrip_and_latest_query_crosses_providers(services: tup
     ingestion.upsert("bob", "mi_fitness", _body(provider_id="v1:weight:sid:weight:2"))
 
     latest = queries.latest_body_measurement("alice")
-    assert latest is not None and latest.source_record_id == newer.source_record_id
+    assert latest is not None and latest.measured_at == newer.measured_at
     measured = queries.latest_body_measurement("alice", measured_only=True)
-    assert measured is not None and measured.provider == "mi_fitness"
+    assert measured is not None and measured.measured_at == _NOW
     assert measured.weight_kg == Decimal("70.25")
     assert measured.body_fat_rate == Decimal("20.50")
-    assert len(queries.body_measurements("bob")) == 1
+    assert queries.body_measurements("bob").total == 1
 
     ingestion.upsert("alice", "other", newer.model_copy(update={"is_deleted": True}))
     remaining = queries.latest_body_measurement("alice")
-    assert remaining is not None and remaining.provider == "mi_fitness"
+    assert remaining is not None and remaining.measured_at == _NOW
 
 
 def test_database_rejects_negative_workout_measurements(services: tuple[HealthIngestionService, HealthQueryService, sessionmaker[Session]]) -> None:
@@ -202,8 +205,8 @@ def test_daily_summary_date_range_is_inclusive_and_newest_first(services: tuple[
 
     rows = queries.daily_summaries("alice", start_day=date(2026, 11, 11), end_day=date(2026, 11, 13))
 
-    assert [row.day.day for row in rows] == [13, 12, 11]
-    assert queries.daily_summaries("alice", start_day=date(2026, 11, 15)) == []
+    assert [row.day.day for row in rows.items] == [13, 12, 11]
+    assert queries.daily_summaries("alice", start_day=date(2026, 11, 15)).items == []
 
 
 @pytest.mark.parametrize("limit", [0, 1001])
@@ -224,7 +227,7 @@ def test_history_limit_caps_newest_rows(services: tuple[HealthIngestionService, 
 
     rows = queries.workouts("alice", limit=1)
 
-    assert [row.source_record_id for row in rows] == ["v1:workout:sid:sport:new"]
+    assert [row.started_at for row in rows.items] == [_NOW]
 
 
 def test_daily_group_corrections_and_provider_order_are_deterministic(services: tuple[HealthIngestionService, HealthQueryService, sessionmaker[Session]]) -> None:
@@ -239,7 +242,7 @@ def test_daily_group_corrections_and_provider_order_are_deterministic(services: 
     ingestion.upsert("alice", "mi_fitness", correction)
     ingestion.upsert("alice", "other", DailySummaryUpsert(day=day, steps=999, observed_at=first_time, source_id="old"))
 
-    corrected = queries.daily_summaries("alice")[0]
+    corrected = queries.daily_summaries("alice").items[0]
     assert corrected.steps == 120
     assert corrected.distance_m is None
     assert corrected.avg_hr_bpm == 60
@@ -248,7 +251,7 @@ def test_daily_group_corrections_and_provider_order_are_deterministic(services: 
     newer = DailySummaryUpsert(day=day, steps=200, distance_m=2000, observed_at=correction_time + timedelta(hours=1), source_id="new")
     ingestion.upsert("alice", "other", newer)
     ingestion.upsert("alice", "mi_fitness", correction)
-    latest = queries.daily_summaries("alice")[0]
+    latest = queries.daily_summaries("alice").items[0]
     assert latest.steps == 200
     assert latest.distance_m == 2000
     assert latest.avg_hr_bpm == 60
@@ -256,9 +259,9 @@ def test_daily_group_corrections_and_provider_order_are_deterministic(services: 
     equal_lower = DailySummaryUpsert(day=day, steps=300, observed_at=newer.observed_at, source_id="z")
     equal_higher = DailySummaryUpsert(day=day, steps=400, observed_at=newer.observed_at, source_id="z")
     ingestion.upsert("alice", "aaa", equal_lower)
-    assert queries.daily_summaries("alice")[0].steps == 200
+    assert queries.daily_summaries("alice").items[0].steps == 200
     ingestion.upsert("alice", "zzz", equal_higher)
-    assert queries.daily_summaries("alice")[0].steps == 400
+    assert queries.daily_summaries("alice").items[0].steps == 400
 
 
 def test_unordered_cross_provider_contribution_is_preserved_without_overwrite(services: tuple[HealthIngestionService, HealthQueryService, sessionmaker[Session]]) -> None:
@@ -272,7 +275,10 @@ def test_unordered_cross_provider_contribution_is_preserved_without_overwrite(se
 
     context = queries.health_context("alice")
     assert context is not None and context.height_cm == Decimal("175")
-    assert context.provider_metadata["providers"]["other"]["sentinel"] == "synthetic"
+    with session_factory() as session:
+        stored = session.get(HealthProfile, "alice")
+        assert stored is not None
+        assert stored.provider_metadata["providers"]["other"]["sentinel"] == "synthetic"
 
 
 def test_concurrent_daily_reports_converge_on_domain_order(services: tuple[HealthIngestionService, HealthQueryService, sessionmaker[Session]]) -> None:
@@ -286,9 +292,9 @@ def test_concurrent_daily_reports_converge_on_domain_order(services: tuple[Healt
         list(executor.map(lambda record: ingestion.upsert("alice", "mi_fitness", record), (older, newer)))
 
     rows = queries.daily_summaries("alice")
-    assert len(rows) == 1
-    assert rows[0].steps == 200
-    assert rows[0].distance_m is None
+    assert rows.total == 1
+    assert rows.items[0].steps == 200
+    assert rows.items[0].distance_m is None
 
 
 def test_current_and_daily_batch_order_produce_the_same_canonical_values(services: tuple[HealthIngestionService, HealthQueryService, sessionmaker[Session]]) -> None:
@@ -307,7 +313,7 @@ def test_current_and_daily_batch_order_produce_the_same_canonical_values(service
     assert alice_context is not None and bob_context is not None
     assert alice_context.height_cm == bob_context.height_cm == Decimal("175")
     assert alice_context.daily_step_goal == bob_context.daily_step_goal == 7000
-    alice_daily = queries.daily_summaries("alice")[0]
-    bob_daily = queries.daily_summaries("bob")[0]
+    alice_daily = queries.daily_summaries("alice").items[0]
+    bob_daily = queries.daily_summaries("bob").items[0]
     assert alice_daily.steps == bob_daily.steps == 200
     assert alice_daily.distance_m == bob_daily.distance_m is None

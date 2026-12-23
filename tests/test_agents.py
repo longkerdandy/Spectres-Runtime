@@ -83,3 +83,27 @@ def test_team_leader_includes_profile_toolkit_and_preference_safety_instructions
     assert "never for one observed action or a recommendation request" in text
     assert "No Agent Tool may write" in text
     assert "Do not use Shell, SQL, Agno learning APIs" in text
+
+
+def test_team_leader_includes_health_toolkit_and_read_safety_instructions() -> None:
+    """The Agent receives health reads and instructions for coverage, nulls, privacy, and non-diagnostic answers."""
+    from spectres.health.queries import HealthQueryService
+    from spectres.health.toolkit import HealthToolkit
+    from spectres.profile.queries import UserProfileQueryService
+
+    health = MagicMock(spec=HealthQueryService)
+    profiles = MagicMock(spec=UserProfileQueryService)
+    toolkit = HealthToolkit(health=health, profile_queries=profiles)
+    agent = create_team_leader_agent(MagicMock(spec=PostgresDb), health_toolkit=toolkit)
+
+    assert isinstance(agent.tools, list)
+    assert toolkit in agent.tools
+    instructions = agent.instructions
+    assert isinstance(instructions, list)
+    text = "\n".join(str(item) for item in instructions)
+    assert "Health Tools are read-only" in text
+    assert "actual date coverage" in text
+    assert "null metrics and genuine zero activity" in text
+    assert "Do not sum overlapping records" in text
+    assert "without medical diagnosis" in text
+    assert "Keep health data out of preference notes" in text
